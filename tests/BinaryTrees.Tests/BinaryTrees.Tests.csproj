@@ -16,7 +16,9 @@
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.CSharpGC\BinaryTrees.CSharpGC.csproj" />
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.PooledGC\BinaryTrees.PooledGC.csproj" />
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.NoGC\BinaryTrees.NoGC.csproj" />
-    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.Keen\BinaryTrees.Keen.csproj" />
+    <!-- Both compile binarytrees.ks, so both define BinaryTrees.BinaryTrees: the tests tell them apart by alias. -->
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.Keen\BinaryTrees.Keen.csproj" Aliases="keen" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.KeenNative\BinaryTrees.KeenNative.csproj" Aliases="keennative" />
   </ItemGroup>
 
   <ItemGroup>

@@ -7,6 +7,7 @@
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.CSharpGC/BinaryTrees.CSharpGC.csproj" />
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.PooledGC/BinaryTrees.PooledGC.csproj" />
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.Keen/BinaryTrees.Keen.csproj" />
+    <Project Path="benchmarks/BinaryTrees/BinaryTrees.KeenNative/BinaryTrees.KeenNative.csproj" />
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.NoGC/BinaryTrees.NoGC.csproj" />
   </Folder>
   <Folder Name="/samples/">

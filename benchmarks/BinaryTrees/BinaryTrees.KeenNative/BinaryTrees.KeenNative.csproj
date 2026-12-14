@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    binary-trees compiled by the Keen# compiler with the native backing: the same ..\binarytrees.ks as BinaryTrees.Keen,
+    with `Arena` meaning KeenSharp.Native's NativeArena (the global using alias in Program.cs), which is what changing
+    `using new Arena()` to `using new NativeArena()` does. TreeNode becomes an unmanaged struct in native memory
+    handled through TreeNode* pointers, as BinaryTrees.NoGC does by hand. Program.cs is the benchmark harness. Strict
+    Patina checks the lowered code.
+  -->
+  <Import Project="..\BinaryTrees.props" />
+
+  <PropertyGroup>
+    <RootNamespace>BinaryTrees.KeenNative</RootNamespace>
+    <StartupObject>BinaryTrees.KeenNative.Program</StartupObject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <KeenSharpHasKeenSources>true</KeenSharpHasKeenSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <KeenCompile Include="..\binarytrees.ks" Link="binarytrees.ks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\KeenSharp.Native\KeenSharp.Native.csproj" />
+    <!-- Only for [AllocationFree(false)] on the shared BenchHost. -->
+    <ProjectReference Include="..\..\..\src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
+  </ItemGroup>
+
+</Project>

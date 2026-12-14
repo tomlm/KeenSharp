@@ -1,3 +1,6 @@
+extern alias keen;
+extern alias keennative;
+
 using System;
 using System.Globalization;
 using System.IO;
@@ -15,7 +18,7 @@ public class OutputTests
     public static TheoryData<string, int> Variants()
     {
         var data = new TheoryData<string, int>();
-        foreach (var variant in new[] { "csharpgc", "pooledgc", "nogc", "keen" })
+        foreach (var variant in new[] { "csharpgc", "pooledgc", "nogc", "keen", "keennative" })
         {
             foreach (var workers in new[] { 1, 3, 4, 8 })
             {
@@ -36,6 +39,7 @@ public class OutputTests
     [InlineData("pooledgc")]
     [InlineData("nogc")]
     [InlineData("keen")]
+    [InlineData("keennative")]
     public void N14_Matches_The_Closed_Form(string variant)
         => Assert.Equal(Expected(14), RunVariant(variant, 14, 4));
 
@@ -44,6 +48,7 @@ public class OutputTests
     [InlineData("pooledgc")]
     [InlineData("nogc")]
     [InlineData("keen")]
+    [InlineData("keennative")]
     public void Small_N_Is_Raised_To_The_Minimum_Depth(string variant)
         => Assert.Equal(Expected(6), RunVariant(variant, 1, 2));
 
@@ -85,12 +90,24 @@ public class OutputTests
         // The compiled binarytrees.ks: the worker's hoisted arena grows to the largest tree (depth 10: 2047 nodes) and
         // is then reused, as in PooledGC. Each worker run makes its own arena, so the bound is one tree's objects.
         Span<int> checks = stackalloc int[4];
-        global::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);   // warm up: JIT, statics
+        keen::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);   // warm up: JIT, statics
         var before = GC.GetAllocatedBytesForCurrentThread();
-        global::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);
+        keen::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);
         var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.InRange(bytes, 1, 2047 * 64 + 64 * 1024);
         Assert.Equal(16 * 2047, checks[3]);
+    }
+
+    [Fact]
+    public void KeenNative_Worker_Allocates_Nothing()
+    {
+        // The compiled binarytrees.ks with the native backing: TreeNode is a struct in a NativeArena, as in NoGC.
+        Span<int> checks = stackalloc int[4];
+        keennative::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);   // warm up: JIT, statics
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        keennative::BinaryTrees.BinaryTrees.Worker(0, 1, 10, checks);
+        Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
+        Assert.Equal(1024 * 31, checks[0]);
     }
 
     private static string RunVariant(string variant, int n, int workers)
@@ -109,7 +126,10 @@ public class OutputTests
                 global::BinaryTrees.NoGC.Program.Run(n, workers, output);
                 break;
             case "keen":
-                global::BinaryTrees.BinaryTrees.Run(n, workers, output);
+                keen::BinaryTrees.BinaryTrees.Run(n, workers, output);
+                break;
+            case "keennative":
+                keennative::BinaryTrees.BinaryTrees.Run(n, workers, output);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(variant));
