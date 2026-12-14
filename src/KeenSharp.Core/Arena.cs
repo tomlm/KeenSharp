@@ -33,7 +33,7 @@ namespace KeenSharp;
 /// </para>
 /// <para>
 /// Only <c>unmanaged</c> types can be allocated: the chunks are bytes, which the GC does not scan for references.
-/// The chunks live on the GC heap, so the verifier rejects this arena in a <c>[assembly: NoGC]</c> assembly (KS006).
+/// The chunks live on the GC heap; for memory outside it, use KeenSharp.Native's <c>NativeArena</c>.
 /// </para>
 /// </remarks>
 [Owned]
@@ -57,7 +57,6 @@ public struct Arena : IDisposable
     }
 
     /// <summary>Creates an arena that takes memory in chunks of at least <paramref name="chunkSize"/> bytes.</summary>
-    [AllowGC("arena setup: its state object, created once per arena")]
     public Arena(int chunkSize)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(chunkSize, Alignment);

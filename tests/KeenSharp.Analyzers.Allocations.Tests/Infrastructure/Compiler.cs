@@ -7,26 +7,22 @@ using Microsoft.CodeAnalysis.Emit;
 
 namespace KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
 
-/// <summary>Compiles test source in memory (Release, portable PDB) and runs the verifier on the result.</summary>
+/// <summary>Compiles test source in memory (Release, portable PDB) and runs the allocation analyzer on the result.</summary>
 internal static class Compiler
 {
     public const string FileName = "Test.cs";
 
     private static readonly MetadataReference[] References = BuildReferences();
 
-    /// <summary>Wraps members in a NoGC assembly with common usings and verifies it.</summary>
-    public static VerificationResult VerifyMembers(string members, bool noGC = true)
-        => Verify(Wrap(members, noGC));
-
     /// <summary>
-    /// Wraps members in an assembly carrying <paramref name="markers"/> (<c>"PooledGC"</c>, <c>"NoGC"</c>, both, or none)
-    /// and verifies it.
+    /// Wraps members in an assembly with common usings, marked <c>[assembly: AllocationFree]</c> unless
+    /// <paramref name="assemblyMarked"/> is false, and analyzes it.
     /// </summary>
-    public static VerificationResult VerifyAt(string members, VerifierOptions? options = null, params string[] markers)
-        => Verify(WrapAt(members, markers), options);
+    public static AllocationAnalysis CheckMembers(string members, bool assemblyMarked = true, AllocationAnalyzerOptions? options = null)
+        => Check(Wrap(members, assemblyMarked), options);
 
-    /// <summary>Compiles and verifies a whole compilation unit.</summary>
-    public static VerificationResult Verify(string source, VerifierOptions? options = null)
+    /// <summary>Compiles and analyzes a whole compilation unit.</summary>
+    public static AllocationAnalysis Check(string source, AllocationAnalyzerOptions? options = null)
     {
         var tree = CSharpSyntaxTree.ParseText(
             source,
@@ -54,19 +50,17 @@ internal static class Compiler
 
         pe.Position = 0;
         pdb.Position = 0;
-        return AllocationVerifier.Verify(pe, pdb, options);
+        return AllocationAnalyzer.Analyze(pe, pdb, options);
     }
 
-    public static string Wrap(string members, bool noGC = true) => WrapAt(members, noGC ? ["NoGC"] : []);
-
-    public static string WrapAt(string members, params string[] markers) => $$"""
+    public static string Wrap(string members, bool assemblyMarked = true) => $$"""
         using System;
         using System.Buffers;
         using System.Collections;
         using System.Collections.Generic;
         using System.Linq;
         using KeenSharp;
-        {{string.Concat(markers.Select(m => "[assembly: " + m + "]"))}}
+        {{(assemblyMarked ? "[assembly: AllocationFree]" : string.Empty)}}
 
         public partial class C
         {
@@ -81,7 +75,7 @@ internal static class Compiler
             .Where(p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal)
                 || Path.GetFileName(p) is "netstandard.dll" or "mscorlib.dll");
         return platform
-            .Append(typeof(NoGCAttribute).Assembly.Location)
+            .Append(typeof(AllocationFreeAttribute).Assembly.Location)
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
             .ToArray();
     }

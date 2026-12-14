@@ -3,33 +3,42 @@ using System;
 namespace KeenSharp;
 
 /// <summary>
-/// Permits GC allocations in a member or type of a <see cref="PooledGCAttribute"/> or <see cref="NoGCAttribute"/> assembly, for allocation that is
-/// unavoidable (calling an object-returning .NET API, one-time static setup). It covers the member's body and any
-/// compiler-generated code for it (lambdas, iterators, async state machines). On a type it covers every member.
+/// Marks code that should make no GC allocations, for the optional allocation check (KeenSharp.Analyzers.Allocations,
+/// turned on with <c>&lt;KeenSharpCheckAllocations&gt;true&lt;/KeenSharpCheckAllocations&gt;</c>). The check reads the
+/// compiled IL of every marked member, including the compiler-generated code for it (lambdas, iterators, async state
+/// machines), and reports each allocation as a warning. Allocating through an allocator or pool is fine, as is
+/// <c>throw new ...</c>.
 /// </summary>
 /// <remarks>
-/// This is the attribute form of Keen#'s <c>gc { }</c> block. The verifier counts every use, so allocation stays
-/// visible in review.
+/// <para>
+/// On a member it marks that member; on a type, every member of the type and its nested types; on the assembly
+/// (<c>[assembly: AllocationFree]</c>), every type. The nearest marker wins, so <c>[AllocationFree(false)]</c> leaves a
+/// member or type out of a marked type or assembly: one-time setup, growth, output.
+/// </para>
+/// <para>
+/// The attribute changes nothing at run time and nothing in the language: unmarked code may allocate, as in any C#.
+/// </para>
 /// </remarks>
 [AttributeUsage(
-    AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Property | AttributeTargets.Event
-    | AttributeTargets.Class | AttributeTargets.Struct,
+    AttributeTargets.Assembly | AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Method
+    | AttributeTargets.Constructor | AttributeTargets.Property | AttributeTargets.Event,
     AllowMultiple = false,
     Inherited = false)]
-public sealed class AllowGCAttribute : Attribute
+public sealed class AllocationFreeAttribute : Attribute
 {
-    /// <summary>Permits allocation without a stated reason.</summary>
-    public AllowGCAttribute()
+    /// <summary>Marks the target as allocation-free.</summary>
+    public AllocationFreeAttribute()
+        : this(true)
     {
     }
 
-    /// <summary>Permits allocation, recording why it is needed.</summary>
-    /// <param name="justification">Why this code must allocate.</param>
-    public AllowGCAttribute(string justification)
+    /// <summary>Marks the target as allocation-free, or, with <see langword="false"/>, leaves it out of an enclosing marker.</summary>
+    /// <param name="isAllocationFree">Whether the allocation check should check the target.</param>
+    public AllocationFreeAttribute(bool isAllocationFree)
     {
-        Justification = justification;
+        IsAllocationFree = isAllocationFree;
     }
 
-    /// <summary>Why this code must allocate, if given.</summary>
-    public string? Justification { get; }
+    /// <summary>Whether the allocation check checks the target.</summary>
+    public bool IsAllocationFree { get; }
 }

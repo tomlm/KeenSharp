@@ -7,112 +7,71 @@ using Mono.Cecil.Cil;
 
 namespace KeenSharp.Analyzers.Allocations;
 
-/// <summary>The allocation guarantee an assembly declares, and the verifier checks.</summary>
-public enum VerificationLevel
-{
-    /// <summary>No level: the assembly was not checked.</summary>
-    None,
-
-    /// <summary>
-    /// <c>[assembly: PooledGC]</c>, the default target: no new GC allocations in steady state outside
-    /// <c>[AllowGC]</c>. Calls into recognized managed pools are allowed.
-    /// </summary>
-    PooledGC,
-
-    /// <summary>
-    /// <c>[assembly: NoGC]</c>, the strict opt-in: no GC allocations at all outside <c>[AllowGC]</c>. Managed pools are
-    /// rejected too (KS006); memory comes from native backings.
-    /// </summary>
-    NoGC,
-}
-
-/// <summary>Options for <see cref="AllocationVerifier"/>.</summary>
-public sealed class VerifierOptions
+/// <summary>Options for <see cref="AllocationAnalyzer"/>.</summary>
+public sealed class AllocationAnalyzerOptions
 {
     /// <summary>
-    /// Assemblies the verified assembly references, as files or directories. Needed to tell value types from
-    /// reference types declared elsewhere. The verified assembly's directory and the running runtime's directory
+    /// Assemblies the analyzed assembly references, as files or directories. Needed to tell value types from
+    /// reference types declared elsewhere. The analyzed assembly's directory and the running runtime's directory
     /// are always searched.
     /// </summary>
     public IList<string> References { get; } = new List<string>();
 
     /// <summary>
-    /// When true (the default), an assembly with neither <c>[assembly: PooledGC]</c> nor <c>[assembly: NoGC]</c> is not
-    /// checked. Set false to check such an assembly at the <see cref="VerificationLevel.PooledGC"/> level, for example
-    /// hand-written C# that is a candidate for a marker.
+    /// When true, every method body is checked as if the assembly were marked <c>[assembly: AllocationFree]</c>
+    /// (<c>[AllocationFree(false)]</c> still leaves code out), for example to survey code that has no markers yet.
+    /// When false (the default), only marked code is checked.
     /// </summary>
-    public bool RequireLevelMarker { get; set; } = true;
-
-    /// <summary>
-    /// The level the build expects (from <c>&lt;KeenSharpVerifyLevel&gt;</c>), or null to take whatever the assembly
-    /// declares. When set, an assembly that declares a different level, or none, fails with KS000.
-    /// </summary>
-    public VerificationLevel? ExpectedLevel { get; set; }
+    public bool CheckAll { get; set; }
 }
 
-/// <summary>The outcome of verifying one assembly.</summary>
-public sealed class VerificationResult
+/// <summary>The outcome of analyzing one assembly.</summary>
+public sealed class AllocationAnalysis
 {
-    internal VerificationResult(
-        VerificationLevel declaredLevel,
-        VerificationLevel level,
-        int methodsChecked,
-        IReadOnlyList<Violation> violations,
-        IReadOnlyList<string> allowGCSites)
+    internal AllocationAnalysis(bool isAssemblyMarked, int methodsChecked, int poolCalls, IReadOnlyList<Violation> violations)
     {
-        DeclaredLevel = declaredLevel;
-        Level = level;
+        IsAssemblyMarked = isAssemblyMarked;
         MethodsChecked = methodsChecked;
+        PoolCalls = poolCalls;
         Violations = violations;
-        AllowGCSites = allowGCSites;
     }
 
-    /// <summary>
-    /// The level the assembly's attribute declares: <see cref="VerificationLevel.None"/> for neither attribute (or for
-    /// both, which is reported as KS000).
-    /// </summary>
-    public VerificationLevel DeclaredLevel { get; }
+    /// <summary>Whether the assembly carries <c>[assembly: AllocationFree]</c>.</summary>
+    public bool IsAssemblyMarked { get; }
 
-    /// <summary>The level method bodies were checked at; <see cref="VerificationLevel.None"/> when they weren't.</summary>
-    public VerificationLevel Level { get; }
+    /// <summary>Whether any method body was checked (false when nothing is marked).</summary>
+    public bool WasChecked => MethodsChecked > 0;
 
-    /// <summary>Whether the assembly declares <c>[assembly: NoGC]</c>.</summary>
-    public bool IsNoGC => DeclaredLevel == VerificationLevel.NoGC;
-
-    /// <summary>Whether the assembly declares <c>[assembly: PooledGC]</c>.</summary>
-    public bool IsPooledGC => DeclaredLevel == VerificationLevel.PooledGC;
-
-    /// <summary>Whether method bodies were checked (false for an unmarked assembly when a marker is required).</summary>
-    public bool WasChecked => Level != VerificationLevel.None;
-
-    /// <summary>The number of method bodies checked, not counting <c>[AllowGC]</c> ones.</summary>
+    /// <summary>The number of method bodies checked: those <c>[AllocationFree]</c> covers.</summary>
     public int MethodsChecked { get; }
 
-    /// <summary>Every violation, in metadata order.</summary>
+    /// <summary>
+    /// The calls into recognized allocators and pools in checked code (<c>Pool&lt;T&gt;</c>, <c>Arena</c>,
+    /// <c>ObjectArena&lt;T&gt;</c>, <c>ArrayPool&lt;T&gt;</c>, ...): allowed, and counted so they stay visible.
+    /// </summary>
+    public int PoolCalls { get; }
+
+    /// <summary>Every allocation found, in metadata order.</summary>
     public IReadOnlyList<Violation> Violations { get; }
 
-    /// <summary>The <c>[AllowGC]</c> members and types, so allocation stays visible and countable.</summary>
-    public IReadOnlyList<string> AllowGCSites { get; }
-
-    /// <summary>Whether any violation is an error.</summary>
-    public bool HasErrors => Violations.Any(v => v.Rule.Severity == Severity.Error);
+    /// <summary>Whether any allocation was found.</summary>
+    public bool HasViolations => Violations.Count > 0;
 }
 
 /// <summary>
-/// Checks the IL of an assembly against its declared allocation level: <c>newobj</c> of reference types, <c>box</c>,
-/// <c>newarr</c>, calls to allocating members and <see cref="string"/> literals outside throw paths at both levels, and
-/// calls into managed pools at the <see cref="VerificationLevel.NoGC"/> level.
+/// Checks the IL of the code an assembly marks <c>[AllocationFree]</c>: <c>newobj</c> of reference types (KS001),
+/// <c>box</c> (KS002), <c>newarr</c> (KS003), calls to allocating members (KS004) and <see cref="string"/> literals
+/// (KS005), each outside throw paths. Allocating through an allocator or pool, managed or native, is fine. Every
+/// finding is a warning.
 /// </summary>
-public static class AllocationVerifier
+public static class AllocationAnalyzer
 {
-    private const string NoGCAttributeName = "KeenSharp.NoGCAttribute";
-    private const string PooledGCAttributeName = "KeenSharp.PooledGCAttribute";
     private const int ThrowPathScanLimit = 64;
 
-    /// <summary>Verifies the assembly at <paramref name="assemblyPath"/>, reading its PDB when one is present.</summary>
-    public static VerificationResult Verify(string assemblyPath, VerifierOptions? options = null)
+    /// <summary>Analyzes the assembly at <paramref name="assemblyPath"/>, reading its PDB when one is present.</summary>
+    public static AllocationAnalysis Analyze(string assemblyPath, AllocationAnalyzerOptions? options = null)
     {
-        options ??= new VerifierOptions();
+        options ??= new AllocationAnalyzerOptions();
         using var resolver = CreateResolver(Path.GetDirectoryName(Path.GetFullPath(assemblyPath)), options);
         var parameters = new ReaderParameters
         {
@@ -122,13 +81,13 @@ public static class AllocationVerifier
             SymbolReaderProvider = new DefaultSymbolReaderProvider(throwIfNoSymbol: false),
         };
         using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath, parameters);
-        return Verify(assembly, options);
+        return Analyze(assembly, options);
     }
 
-    /// <summary>Verifies an assembly image, with optional portable PDB symbols.</summary>
-    public static VerificationResult Verify(Stream assembly, Stream? symbols, VerifierOptions? options = null)
+    /// <summary>Analyzes an assembly image, with optional portable PDB symbols.</summary>
+    public static AllocationAnalysis Analyze(Stream assembly, Stream? symbols, AllocationAnalyzerOptions? options = null)
     {
-        options ??= new VerifierOptions();
+        options ??= new AllocationAnalyzerOptions();
         using var resolver = CreateResolver(null, options);
         var parameters = new ReaderParameters
         {
@@ -138,44 +97,19 @@ public static class AllocationVerifier
             SymbolReaderProvider = symbols is null ? null : new PortablePdbReaderProvider(),
         };
         using var definition = AssemblyDefinition.ReadAssembly(assembly, parameters);
-        return Verify(definition, options);
+        return Analyze(definition, options);
     }
 
-    private static VerificationResult Verify(AssemblyDefinition assembly, VerifierOptions options)
+    private static AllocationAnalysis Analyze(AssemblyDefinition assembly, AllocationAnalyzerOptions options)
     {
-        var isNoGC = assembly.CustomAttributes.Any(a => a.AttributeType.FullName == NoGCAttributeName);
-        var isPooledGC = assembly.CustomAttributes.Any(a => a.AttributeType.FullName == PooledGCAttributeName);
-        var sites = assembly.Modules.SelectMany(GcAllowance.Sites).ToList();
-        if (isNoGC && isPooledGC)
-        {
-            return Invalid(VerificationLevel.None, sites,
-                $"'{assembly.Name.Name}' carries both [assembly: PooledGC] and [assembly: NoGC]. Keep one: PooledGC allows managed pools, NoGC allows no GC allocations at all.");
-        }
-
-        var declared = isNoGC ? VerificationLevel.NoGC : isPooledGC ? VerificationLevel.PooledGC : VerificationLevel.None;
-        if (options.ExpectedLevel is { } expected && expected != VerificationLevel.None && expected != declared)
-        {
-            var found = declared == VerificationLevel.None ? "neither [assembly: PooledGC] nor [assembly: NoGC]" : $"[assembly: {declared}]";
-            return Invalid(declared, sites,
-                $"The build expects '{assembly.Name.Name}' at the {expected} level (KeenSharpVerifyLevel), but the assembly declares {found}. Add [assembly: {expected}], or change KeenSharpVerifyLevel to match.");
-        }
-
-        var level = declared;
-        if (level == VerificationLevel.None)
-        {
-            if (options.RequireLevelMarker)
-            {
-                return new VerificationResult(declared, VerificationLevel.None, 0, [], sites);
-            }
-
-            level = VerificationLevel.PooledGC;
-        }
-
+        var isAssemblyMarked = AllocationFreeMarkers.Marker(assembly) == true;
+        var assemblyMarker = isAssemblyMarked || options.CheckAll;
         var violations = new List<Violation>();
         var checkedCount = 0;
+        var poolCalls = 0;
         foreach (var type in assembly.Modules.SelectMany(m => m.GetTypes()))
         {
-            if (GcAllowance.IsGeneratedHelperType(type))
+            if (AllocationFreeMarkers.IsGeneratedHelperType(type))
             {
                 continue;
             }
@@ -183,25 +117,22 @@ public static class AllocationVerifier
             foreach (var method in type.Methods)
             {
                 if (!method.HasBody
-                    || GcAllowance.IsLambdaCacheConstructor(method)
-                    || GcAllowance.IsStateMachineHelper(method)
-                    || GcAllowance.IsAllowed(method))
+                    || AllocationFreeMarkers.IsLambdaCacheConstructor(method)
+                    || AllocationFreeMarkers.IsStateMachineHelper(method)
+                    || !AllocationFreeMarkers.IsMarked(method, assemblyMarker))
                 {
                     continue;
                 }
 
                 checkedCount++;
-                new BodyChecker(method, level, violations).Check();
+                poolCalls += new BodyChecker(method, violations).Check();
             }
         }
 
-        return new VerificationResult(declared, level, checkedCount, violations, sites);
+        return new AllocationAnalysis(isAssemblyMarked, checkedCount, poolCalls, violations);
     }
 
-    private static VerificationResult Invalid(VerificationLevel declared, IReadOnlyList<string> sites, string message)
-        => new(declared, VerificationLevel.None, 0, [new Violation(Rules.KS000_InvalidLevel, string.Empty, message, null, 0, 0, 0)], sites);
-
-    private static ReferenceResolver CreateResolver(string? assemblyDirectory, VerifierOptions options)
+    private static ReferenceResolver CreateResolver(string? assemblyDirectory, AllocationAnalyzerOptions options)
     {
         var resolver = new ReferenceResolver();
         foreach (var directory in resolver.GetSearchDirectories())
@@ -257,66 +188,52 @@ public static class AllocationVerifier
     }
 
     /// <summary>Walks one method body and records its violations.</summary>
-    private sealed class BodyChecker(MethodDefinition method, VerificationLevel level, List<Violation> violations)
+    private sealed class BodyChecker(MethodDefinition method, List<Violation> violations)
     {
-        private readonly string _member = GcAllowance.DisplayName(method);
+        /// <summary>Where memory should come from instead.</summary>
+        private const string Backing = "an allocator or pool (KeenSharp's Arena, Pool<T>, ObjectArena<T>, NativeArena, ArrayPool<T>)";
 
-        /// <summary>Where memory should come from instead, at this level.</summary>
-        private string Backing => level == VerificationLevel.NoGC
-            ? "native memory (KeenSharp.Native)"
-            : "a pool (KeenSharp.Pool<T>, ArrayPool<T>)";
+        /// <summary>How to leave the code out of the check instead.</summary>
+        private const string OptOut = "or leave the member unmarked ([AllocationFree(false)] under a marked type or assembly)";
+
+        private readonly string _member = AllocationFreeMarkers.DisplayName(method);
         private IDictionary<Instruction, SequencePoint>? _sequencePoints;
 
-        public void Check()
+        /// <summary>Checks the body; returns the number of calls into recognized pools.</summary>
+        public int Check()
         {
-            // Depth of nested gc { } regions: the IL between Gc.Begin() and Gc.End() may allocate.
-            var gcDepth = 0;
+            var poolCalls = 0;
             foreach (var instruction in method.Body.Instructions)
             {
-                switch (GcAllowance.GcRegionMarker(instruction))
-                {
-                    case 1:
-                        gcDepth++;
-                        continue;
-                    case -1:
-                        gcDepth = Math.Max(0, gcDepth - 1);
-                        continue;
-                }
-
-                if (gcDepth > 0)
-                {
-                    continue;
-                }
-
                 switch (instruction.OpCode.Code)
                 {
                     case Code.Newobj:
-                        if (!CheckManagedPool(instruction, (MethodReference)instruction.Operand))
-                        {
-                            CheckNewObject(instruction, (MethodReference)instruction.Operand);
-                        }
-
+                        CheckNewObject(instruction, (MethodReference)instruction.Operand);
                         break;
                     case Code.Newarr:
                         Report(Rules.KS003_NewArray, instruction,
-                            $"'{_member}' allocates an array 'new {Display((TypeReference)instruction.Operand)}[]'. Use stackalloc, an [InlineArray] struct, or {Backing}, or mark the member [AllowGC].");
+                            $"'{_member}' allocates an array 'new {Display((TypeReference)instruction.Operand)}[]'. Use stackalloc, an [InlineArray] struct, an owned array, or {Backing}, {OptOut}.");
                         break;
                     case Code.Box:
                         CheckBox(instruction, (TypeReference)instruction.Operand);
                         break;
                     case Code.Call:
                     case Code.Callvirt:
-                        if (!CheckManagedPool(instruction, (MethodReference)instruction.Operand))
+                        var callee = (MethodReference)instruction.Operand;
+                        if (RecognizedPools.Default.IsPoolMember(callee, TryResolve))
                         {
-                            CheckCall(instruction, (MethodReference)instruction.Operand);
+                            poolCalls++;
                         }
 
+                        CheckCall(instruction, callee);
                         break;
                     case Code.Ldstr:
                         CheckStringLiteral(instruction);
                         break;
                 }
             }
+
+            return poolCalls;
         }
 
         private void CheckNewObject(Instruction instruction, MethodReference constructor)
@@ -345,11 +262,11 @@ public static class AllocationVerifier
             }
             else if (name.Contains(">d__", StringComparison.Ordinal))
             {
-                message = $"'{_member}' allocates an iterator or async state machine. Write a struct enumerator instead, or mark the member [AllowGC].";
+                message = $"'{_member}' allocates an iterator or async state machine. Write a struct enumerator instead, {OptOut}.";
             }
             else
             {
-                message = $"'{_member}' allocates '{Display(type)}' with new. Use a struct or {Backing}, or mark the member [AllowGC].";
+                message = $"'{_member}' allocates '{Display(type)}' with new. Use a struct or {Backing}, {OptOut}.";
             }
 
             Report(Rules.KS001_NewReferenceType, instruction, message);
@@ -384,24 +301,6 @@ public static class AllocationVerifier
                 $"'{_member}' boxes '{Display(type)}' to object or an interface. Use a generic method constrained to the interface instead.");
         }
 
-        /// <summary>
-        /// At the NoGC level, reports a call into (or construction of) a recognized managed pool and returns true. At the
-        /// PooledGC level those calls are allowed, and the other checks still see them (KS004 for a pool member that
-        /// allocates per call, KS001 for creating a pool that is a class).
-        /// </summary>
-        private bool CheckManagedPool(Instruction instruction, MethodReference callee)
-        {
-            if (level != VerificationLevel.NoGC || !RecognizedPools.Default.IsPoolMember(callee, TryResolve))
-            {
-                return false;
-            }
-
-            var member = callee.Name == ".ctor" ? "new " + Display(callee.DeclaringType) : Display(callee.DeclaringType) + "." + callee.Name;
-            Report(Rules.KS006_ManagedPoolInNoGC, instruction,
-                $"'{_member}' uses the managed pool member '{member}' in a NoGC assembly; its memory lives on the GC heap. Use a native backing (KeenSharp.Native's NativePool<T> or NativeArena), lower the assembly to [assembly: PooledGC], or mark the member [AllowGC].");
-            return true;
-        }
-
         private void CheckCall(Instruction instruction, MethodReference callee)
         {
             if (!AllocatingMembers.Default.Allocates(callee, IsValueType))
@@ -415,7 +314,7 @@ public static class AllocationVerifier
                     ? " It allocates an owner object on every call; rent arrays from ArrayPool<T>, or leases from KeenSharp.Pool<T>, instead."
                     : string.Empty;
             Report(Rules.KS004_AllocatingCall, instruction,
-                $"'{_member}' calls '{Display(callee.DeclaringType)}.{callee.Name}', which allocates.{hint} Or mark the member [AllowGC].");
+                $"'{_member}' calls '{Display(callee.DeclaringType)}.{callee.Name}', which allocates.{hint} Or leave the member unmarked.");
         }
 
         /// <summary>A string literal is fine on the way to a throw, or into a Throw* helper that never returns.</summary>
@@ -424,7 +323,7 @@ public static class AllocationVerifier
             if (!LeadsToThrow(instruction))
             {
                 Report(Rules.KS005_StringLiteral, instruction,
-                    $"'{_member}' uses the string literal \"{Truncate((string)instruction.Operand)}\". Keep System.String at the boundary: use a UTF-8 literal (\"...\"u8) or mark the member [AllowGC].");
+                    $"'{_member}' uses the string literal \"{Truncate((string)instruction.Operand)}\". Keep System.String at the boundary: use a UTF-8 literal (\"...\"u8), {OptOut}.");
             }
         }
 

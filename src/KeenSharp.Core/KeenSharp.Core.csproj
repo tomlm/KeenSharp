@@ -6,15 +6,14 @@
     language builds on (owned collections, Utf8String, StringBuilder, Result<T, E>). The native allocators are in the
     optional KeenSharp.Native.
 
-    The library is itself at the default level: [assembly: PooledGC], strict Patina, and the IL verifier after every
-    build.
+    The library builds under strict Patina (KeenSharpTooling).
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>KeenSharp</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
+    <KeenSharpTooling>true</KeenSharpTooling>
   </PropertyGroup>
 
   <ItemGroup>

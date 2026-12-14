@@ -32,6 +32,5 @@ public static class DebugGuards
     }
 
     // AppContext switches are named by System.String; read once, at type initialization.
-    [AllowGC("AppContext switch name")]
     private static bool ReadSwitch() => AppContext.TryGetSwitch(SwitchName, out var enabled) && enabled;
 }

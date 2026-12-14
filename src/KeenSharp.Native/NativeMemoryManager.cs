@@ -11,7 +11,7 @@ namespace KeenSharp.Native;
 /// <remarks>
 /// <para>
 /// <b>The one GC allocation.</b> <see cref="MemoryManager{T}"/> is an abstract class, so a manager is a GC object.
-/// Create it once, with <see cref="Create()"/> (the boundary, marked <c>[AllowGC]</c>), and re-point it at each
+/// Create it once, with <see cref="Create()"/> (the boundary), and re-point it at each
 /// buffer with <see cref="Retarget(in NativeLease{T})"/> or <see cref="Retarget(T*, int)"/>; nothing after creation touches
 /// the GC heap.
 /// </para>
@@ -49,11 +49,9 @@ public sealed unsafe class NativeMemoryManager<T> : MemoryManager<T>
     /// Creates a manager with no target; point it at memory with <see cref="Retarget(T*, int)"/> or
     /// <see cref="Retarget(in NativeLease{T})"/>. This is a GC allocation: create managers once and reuse them.
     /// </summary>
-    [AllowGC("MemoryManager<T> is an abstract class: one manager per reusable bridge")]
     public static NativeMemoryManager<T> Create() => new();
 
     /// <summary>Creates a manager over <paramref name="length"/> elements at <paramref name="pointer"/>. A GC allocation.</summary>
-    [AllowGC("MemoryManager<T> is an abstract class: one manager per reusable bridge")]
     public static NativeMemoryManager<T> Create(T* pointer, int length)
     {
         var manager = new NativeMemoryManager<T>();

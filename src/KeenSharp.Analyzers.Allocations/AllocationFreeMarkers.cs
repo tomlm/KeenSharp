@@ -2,24 +2,24 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
-using Mono.Cecil.Cil;
 
 namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
-/// Decides which method bodies <c>[AllowGC]</c> covers, and maps compiler-generated code back to the member a user
-/// wrote, for both the exemption and the name in messages.
+/// Decides which method bodies <c>[AllocationFree]</c> covers, and maps compiler-generated code back to the member a
+/// user wrote, for both the decision and the name in messages.
 /// </summary>
 /// <remarks>
+/// The nearest marker wins: the member (or the property or event that owns an accessor), then each containing type from
+/// the innermost out, then <c>[assembly: AllocationFree]</c>. <c>[AllocationFree(false)]</c> leaves a member or type out.
 /// Roslyn names generated code after the method that declares it: lambdas <c>&lt;M&gt;b__0_0</c>, local functions
 /// <c>&lt;M&gt;g__Local|0_0</c>, state machines <c>&lt;M&gt;d__0</c> (also linked from <c>M</c> by a
-/// <c>*StateMachineAttribute</c>). Overloads share a name, so a lambda counts as covered when any overload of its
-/// declaring method is <c>[AllowGC]</c>.
+/// <c>*StateMachineAttribute</c>). Overloads share a name, so a lambda is left out when any overload of its declaring
+/// method is <c>[AllocationFree(false)]</c>.
 /// </remarks>
-internal static class GcAllowance
+internal static class AllocationFreeMarkers
 {
-    private const string AllowGCAttributeName = "KeenSharp.AllowGCAttribute";
-    private const string GcMarkerTypeName = "KeenSharp.Gc";
+    private const string AllocationFreeAttributeName = "KeenSharp.AllocationFreeAttribute";
 
     private static readonly string[] StateMachineAttributes =
     [
@@ -28,29 +28,61 @@ internal static class GcAllowance
         "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute",
     ];
 
-    public static bool HasAllowGC(ICustomAttributeProvider provider)
-        => provider.HasCustomAttributes && provider.CustomAttributes.Any(a => a.AttributeType.FullName == AllowGCAttributeName);
-
-    /// <summary>Whether the body of <paramref name="method"/> may allocate.</summary>
-    public static bool IsAllowed(MethodDefinition method)
+    /// <summary>
+    /// The marker on <paramref name="provider"/>: true for <c>[AllocationFree]</c>, false for
+    /// <c>[AllocationFree(false)]</c>, null for none.
+    /// </summary>
+    public static bool? Marker(ICustomAttributeProvider provider)
     {
+        if (!provider.HasCustomAttributes)
+        {
+            return null;
+        }
+
+        foreach (var attribute in provider.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName == AllocationFreeAttributeName)
+            {
+                return attribute.ConstructorArguments.Count == 1 && attribute.ConstructorArguments[0].Value is bool value ? value : true;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether the body of <paramref name="method"/> is checked. <paramref name="assemblyMarker"/> is the assembly's
+    /// marker, or true to check everything that isn't left out.
+    /// </summary>
+    public static bool IsMarked(MethodDefinition method, bool assemblyMarker)
+    {
+        var marked = false;
         foreach (var source in SourceMethods(method))
         {
-            if (HasAllowGC(source) || OwnerHasAllowGC(source))
+            switch (Marker(source) ?? OwnerMarker(source))
             {
-                return true;
+                case false:
+                    return false;
+                case true:
+                    marked = true;
+                    break;
             }
+        }
+
+        if (marked)
+        {
+            return true;
         }
 
         for (var type = method.DeclaringType; type is not null; type = type.DeclaringType)
         {
-            if (HasAllowGC(type))
+            if (Marker(type) is { } typeMarker)
             {
-                return true;
+                return typeMarker;
             }
         }
 
-        return false;
+        return assemblyMarker;
     }
 
     /// <summary>The name to show for the member that contains <paramref name="method"/>'s body.</summary>
@@ -58,86 +90,6 @@ internal static class GcAllowance
     {
         var source = SourceMethods(method).FirstOrDefault(IsUserCode) ?? method;
         return TypeName(source.DeclaringType) + "." + source.Name;
-    }
-
-    /// <summary>
-    /// Every <c>[AllowGC]</c> member and type in the module, and every <c>gc { }</c> region (a call to
-    /// <c>KeenSharp.Gc.Begin()</c>), for the summary count.
-    /// </summary>
-    public static IEnumerable<string> Sites(ModuleDefinition module)
-    {
-        foreach (var type in module.GetTypes())
-        {
-            if (HasAllowGC(type))
-            {
-                yield return TypeName(type);
-            }
-
-            foreach (var member in type.Methods.Cast<IMemberDefinition>().Concat(type.Properties).Concat(type.Events))
-            {
-                if (HasAllowGC(member))
-                {
-                    yield return TypeName(type) + "." + member.Name;
-                }
-            }
-
-            foreach (var method in type.Methods)
-            {
-                if (!method.HasBody || IsGeneratedHelperType(type))
-                {
-                    continue;
-                }
-
-                foreach (var instruction in method.Body.Instructions)
-                {
-                    if (GcRegionMarker(instruction) == 1)
-                    {
-                        yield return DisplayName(method) + ": gc { } block" + SourceSuffix(method, instruction);
-                    }
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// 1 for a call to <c>KeenSharp.Gc.Begin()</c>, -1 for <c>KeenSharp.Gc.End()</c>, 0 for anything else. The Keen#
-    /// compiler lowers <c>gc { ... }</c> to its statements between the two calls.
-    /// </summary>
-    public static int GcRegionMarker(Instruction instruction)
-    {
-        if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt)
-            || instruction.Operand is not MethodReference { Parameters.Count: 0 } callee
-            || callee.DeclaringType.FullName != GcMarkerTypeName)
-        {
-            return 0;
-        }
-
-        return callee.Name switch
-        {
-            "Begin" => 1,
-            "End" => -1,
-            _ => 0,
-        };
-    }
-
-    /// <summary>" (file:line)" for the instruction's source location, when the PDB has one.</summary>
-    private static string SourceSuffix(MethodDefinition method, Instruction instruction)
-    {
-        if (!method.DebugInformation.HasSequencePoints)
-        {
-            return string.Empty;
-        }
-
-        var points = method.DebugInformation.GetSequencePointMapping();
-        for (var current = instruction; current is not null; current = current.Previous)
-        {
-            if (points.TryGetValue(current, out var point) && !point.IsHidden)
-            {
-                return $" ({System.IO.Path.GetFileName(point.Document.Url)}:{point.StartLine})";
-            }
-        }
-
-        return string.Empty;
     }
 
     /// <summary>Whether <paramref name="type"/> is generated code that belongs to no single user method.</summary>
@@ -256,17 +208,32 @@ internal static class GcAllowance
         return close > 1 ? name[1..close] : null;
     }
 
-    /// <summary>Whether the property or event that owns an accessor is <c>[AllowGC]</c>.</summary>
-    private static bool OwnerHasAllowGC(MethodDefinition method)
+    /// <summary>The marker on the property or event that owns an accessor.</summary>
+    private static bool? OwnerMarker(MethodDefinition method)
     {
         if (!method.IsSpecialName)
         {
-            return false;
+            return null;
         }
 
         var type = method.DeclaringType;
-        return type.Properties.Any(p => (p.GetMethod == method || p.SetMethod == method) && HasAllowGC(p))
-            || type.Events.Any(e => (e.AddMethod == method || e.RemoveMethod == method || e.InvokeMethod == method) && HasAllowGC(e));
+        foreach (var property in type.Properties)
+        {
+            if (property.GetMethod == method || property.SetMethod == method)
+            {
+                return Marker(property);
+            }
+        }
+
+        foreach (var @event in type.Events)
+        {
+            if (@event.AddMethod == method || @event.RemoveMethod == method || @event.InvokeMethod == method)
+            {
+                return Marker(@event);
+            }
+        }
+
+        return null;
     }
 
     private static string TypeName(TypeReference type) => type.FullName.Replace('/', '.');

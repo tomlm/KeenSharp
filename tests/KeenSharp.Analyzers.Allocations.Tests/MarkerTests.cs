@@ -1,70 +1,181 @@
+using System.Linq;
 using KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
 using static KeenSharp.Analyzers.Allocations.Tests.Infrastructure.Compiler;
 using static KeenSharp.Analyzers.Allocations.Tests.Infrastructure.ResultAssert;
 
 namespace KeenSharp.Analyzers.Allocations.Tests;
 
-/// <summary>The two verification levels, read from the assembly's attribute.</summary>
-public class LevelTests
+/// <summary>Which code <c>[AllocationFree]</c> covers: the nearest marker wins.</summary>
+public class MarkerTests
 {
     private const string Allocates = "public object M() => new object();";
 
-    [Theory]
-    [InlineData("PooledGC", VerificationLevel.PooledGC)]
-    [InlineData("NoGC", VerificationLevel.NoGC)]
-    public void Each_Level_Is_Read_From_The_Attribute_And_Runs_The_Allocation_Rules(string marker, VerificationLevel level)
+    [Fact]
+    public void Unmarked_Assembly_Is_Not_Checked()
     {
-        var result = VerifyAt(Allocates, null, marker);
-        Assert.Equal(level, result.DeclaredLevel);
-        Assert.Equal(level, result.Level);
+        var result = CheckMembers(Allocates, assemblyMarked: false);
+        Assert.False(result.IsAssemblyMarked);
+        Assert.False(result.WasChecked);
+        Assert.Equal(0, result.MethodsChecked);
+        Clean(result);
+    }
+
+    [Fact]
+    public void Assembly_Marker_Checks_Every_Type()
+    {
+        var result = CheckMembers(Allocates);
+        Assert.True(result.IsAssemblyMarked);
         Assert.True(result.WasChecked);
-        Assert.Equal(level == VerificationLevel.NoGC, result.IsNoGC);
-        Assert.Equal(level == VerificationLevel.PooledGC, result.IsPooledGC);
         Ids(result, "KS001");
     }
 
     [Fact]
-    public void Remedy_Matches_The_Level()
+    public void Member_Marker_Checks_Only_That_Member()
+        => Ids(CheckMembers("""
+            [AllocationFree]
+            public object A() => new object();
+            public object B() => new object();
+            """, assemblyMarked: false), "KS001");
+
+    [Fact]
+    public void Type_Marker_Checks_Its_Members_And_Nested_Types()
     {
-        Assert.Contains("a pool", Assert.Single(VerifyAt(Allocates, null, "PooledGC").Violations).Message);
-        Assert.Contains("native memory", Assert.Single(VerifyAt(Allocates, null, "NoGC").Violations).Message);
+        var result = CheckMembers("""
+            public object Outside() => new object();
+
+            [AllocationFree]
+            public sealed class Hot
+            {
+                public object A() => new object();
+                public sealed class Inner
+                {
+                    public object B() => new object();
+                }
+            }
+            """, assemblyMarked: false);
+        Ids(result, "KS001", "KS001");
+        Assert.Equal(["C.Hot.A", "C.Hot.Inner.B"], result.Violations.Select(v => v.Member).ToArray());
     }
 
     [Fact]
-    public void Both_Attributes_Is_An_Error_And_Nothing_Is_Checked()
-    {
-        var result = VerifyAt(Allocates, null, "PooledGC", "NoGC");
-        Assert.False(result.WasChecked);
-        Assert.True(result.HasErrors);
-        var violation = Assert.Single(result.Violations);
-        Assert.Equal("KS000", violation.Rule.Id);
-        Assert.Contains("both [assembly: PooledGC] and [assembly: NoGC]", violation.Message);
-    }
+    public void Property_Marker_Covers_Its_Accessors()
+        => Ids(CheckMembers("""
+            [AllocationFree]
+            public string Text => 42.ToString();
+            """, assemblyMarked: false), "KS004");
 
-    [Theory]
-    [InlineData("NoGC", new[] { "PooledGC" })]
-    [InlineData("PooledGC", new[] { "NoGC" })]
-    [InlineData("PooledGC", new string[0])]
-    public void Expected_Level_That_Disagrees_With_The_Attribute_Is_An_Error(string expected, string[] markers)
+    [Fact]
+    public void Member_Opt_Out_Leaves_It_Out_Of_A_Marked_Assembly()
+        => Clean(CheckMembers("""
+            [AllocationFree(false)]
+            public List<int> M() => new List<int> { 1 };
+            """));
+
+    [Fact]
+    public void Member_Marker_Opts_Back_In_Under_An_Opted_Out_Type()
+        => Ids(CheckMembers("""
+            [AllocationFree(false)]
+            public sealed class Setup
+            {
+                public object A() => new object();
+                [AllocationFree] public object B() => new object();
+            }
+            """), "KS001");
+
+    [Fact]
+    public void Type_Opt_Out_Covers_Every_Member()
+        => Clean(CheckMembers("""
+            [AllocationFree(false)]
+            public sealed class Boundary
+            {
+                public string Name { get; } = new string('x', 3);
+                public object Box(int x) => x;
+            }
+            """));
+
+    [Fact]
+    public void Property_Opt_Out_Covers_Its_Accessors()
+        => Clean(CheckMembers("""
+            [AllocationFree(false)]
+            public string Text => 42.ToString();
+            """));
+
+    [Fact]
+    public void Static_Constructor_Opt_Out_Covers_Field_Initializers()
+        => Clean(CheckMembers("""
+            static readonly object Gate = new object();
+            [AllocationFree(false)]
+            static C() { }
+            """));
+
+    [Fact]
+    public void Opt_Out_Covers_Lambdas_And_Iterators_In_The_Method()
+        => Clean(CheckMembers("""
+            [AllocationFree(false)]
+            public IEnumerable<int> M(int limit)
+            {
+                Func<int, List<int>> make = n => new List<int>(n + limit);
+                foreach (var i in make(1)) yield return i;
+            }
+            """));
+
+    [Fact]
+    public void Opt_Out_Covers_Local_Functions()
+        => Clean(CheckMembers("""
+            [AllocationFree(false)]
+            public int M()
+            {
+                return Make().Count;
+                static List<int> Make() => new List<int>();
+            }
+            """));
+
+    [Fact]
+    public void Member_Marker_Covers_Its_Lambdas()
     {
-        var options = new VerifierOptions { ExpectedLevel = System.Enum.Parse<VerificationLevel>(expected) };
-        var result = VerifyAt(Allocates, options, markers);
-        Assert.False(result.WasChecked);
-        var violation = Assert.Single(result.Violations);
-        Assert.Equal("KS000", violation.Rule.Id);
-        Assert.Contains("KeenSharpVerifyLevel", violation.Message);
+        var result = CheckMembers("""
+            [AllocationFree]
+            public void M()
+            {
+                Action<int> wrap = static x => new List<int>(x).Clear();
+                wrap(1);
+            }
+            """, assemblyMarked: false);
+        Ids(result, "KS001", "KS001");
+        Assert.All(result.Violations, v => Assert.Equal("C.M", v.Member));
     }
 
     [Fact]
-    public void Expected_Level_That_Agrees_Is_Checked()
+    public void Lambda_In_Marked_Method_Is_Named_After_It()
     {
-        var options = new VerifierOptions { ExpectedLevel = VerificationLevel.PooledGC };
-        Ids(VerifyAt(Allocates, options, "PooledGC"), "KS001");
+        var result = CheckMembers("""
+            public void M(Action<int> sink)
+            {
+                Action<int> wrap = static x => new List<int>(x).Clear();
+                wrap(1);
+            }
+            """);
+        Ids(result, "KS001", "KS001");
+        Assert.All(result.Violations, v => Assert.Equal("C.M", v.Member));
+    }
+
+    [Fact]
+    public void CheckAll_Checks_An_Unmarked_Assembly_But_Respects_Opt_Outs()
+    {
+        var options = new AllocationAnalyzerOptions { CheckAll = true };
+        var result = CheckMembers("""
+            public object M() => new object();
+            [AllocationFree(false)] public object Setup() => new object();
+            """, assemblyMarked: false, options);
+        Assert.False(result.IsAssemblyMarked);
+        Assert.True(result.WasChecked);
+        Ids(result, "KS001");
+        Assert.Equal("C.M", result.Violations[0].Member);
     }
 }
 
-/// <summary>KS006: managed pools are allowed at the PooledGC level and rejected at the NoGC level.</summary>
-public class KS006_ManagedPoolTests
+/// <summary>Allocating through an allocator or pool is fine, managed or native; calls into them are counted.</summary>
+public class PoolTests
 {
     private const string ArrayPoolUse = """
         public int M()
@@ -76,16 +187,22 @@ public class KS006_ManagedPoolTests
         }
         """;
 
-    // A stand-in with KeenSharp.Core's names: the list matches by full type name.
+    // Stand-ins with KeenSharp.Core's names: the list matches by full type name.
     private const string KeenSharpPoolUse = """
-        public int M()
+        public int M(KeenSharp.ObjectArena<Node> arena)
         {
             var pool = new KeenSharp.Pool<int>(4);
             var lease = pool.New();
             var length = lease.Length;
             lease.Dispose();
-            return length;
+            var array = new KeenSharp.OwnedArray<int>(lease);
+            return length + array.Length + arena.New().Value;
         }
+        }
+
+        public sealed class Node
+        {
+            public int Value;
         }
 
         namespace KeenSharp
@@ -103,75 +220,71 @@ public class KS006_ManagedPoolTests
                 public int Length { get; }
                 public void Dispose() { }
             }
+
+            public struct OwnedArray<T>
+            {
+                public OwnedArray(Lease<T> lease) => Length = lease.Length;
+                public int Length { get; }
+            }
+
+            [AllocationFree(false)]
+            public sealed class ObjectArena<T> where T : class, new()
+            {
+                public T New() => new T();
+            }
         """;
 
     [Fact]
-    public void ArrayPool_Is_Allowed_At_PooledGC()
-        => Clean(VerifyAt(ArrayPoolUse, null, "PooledGC"));
-
-    [Fact]
-    public void ArrayPool_Is_Rejected_At_NoGC()
+    public void ArrayPool_Is_Allowed_And_Counted()
     {
-        var result = VerifyAt(ArrayPoolUse, null, "NoGC");
-        Ids(result, "KS006", "KS006", "KS006", "KS006");
-        Assert.Contains("ArrayPool<Byte>.get_Shared", result.Violations[0].Message);
-        Assert.Contains("ArrayPool<Byte>.Rent", result.Violations[1].Message);
+        var result = CheckMembers(ArrayPoolUse);
+        Clean(result);
+        Assert.Equal(4, result.PoolCalls);
     }
 
     [Fact]
-    public void KeenSharp_Pool_Is_Allowed_At_PooledGC()
-        => Clean(VerifyAt(KeenSharpPoolUse, null, "PooledGC"));
-
-    [Fact]
-    public void KeenSharp_Pool_Is_Rejected_At_NoGC()
+    public void KeenSharp_Allocators_Are_Allowed_And_Counted()
     {
-        var result = VerifyAt(KeenSharpPoolUse, null, "NoGC");
-        Assert.All(result.Violations, v => Assert.Equal("KS006", v.Rule.Id));
-        Assert.Contains(result.Violations, v => v.Message.Contains("new KeenSharp.Pool<Int32>"));
-        Assert.Contains(result.Violations, v => v.Message.Contains("KeenSharp.Pool<Int32>.New"));
-        Assert.Contains(result.Violations, v => v.Message.Contains("KeenSharp.Lease<Int32>.Dispose"));
+        var result = CheckMembers(KeenSharpPoolUse);
+        Clean(result);
+        Assert.True(result.PoolCalls >= 5, $"{result.PoolCalls} pool calls");
     }
 
     [Fact]
     public void A_Pool_Derived_From_A_Recognized_One_Counts()
     {
-        const string Members = """
+        var result = CheckMembers("""
             public int[] M(MyPool pool) => pool.Rent(4);
 
-            [AllowGC("a pool implementation: its constructor calls ArrayPool<T>'s")]
+            [AllocationFree(false)]
             public sealed class MyPool : ArrayPool<int>
             {
                 public override int[] Rent(int minimumLength) => new int[minimumLength];
                 public override void Return(int[] array, bool clearArray = false) { }
             }
-            """;
-        Clean(VerifyAt(Members, null, "PooledGC"));
-        Ids(VerifyAt(Members, null, "NoGC"), "KS006");
+            """);
+        Clean(result);
+        Assert.Equal(1, result.PoolCalls);
     }
 
     [Fact]
-    public void AllowGC_Covers_Managed_Pools_At_NoGC()
-        => Clean(VerifyAt("[AllowGC(\"interop with a pooled API\")]\n" + ArrayPoolUse, null, "NoGC"));
-
-    [Fact]
-    public void MemoryPool_Rent_Allocates_An_Owner_Per_Call_So_KS004_Reports_It_At_PooledGC()
+    public void MemoryPool_Rent_Allocates_An_Owner_Per_Call_So_KS004_Reports_It()
     {
-        var result = VerifyAt("""
+        var result = CheckMembers("""
             public int M()
             {
                 using var owner = MemoryPool<byte>.Shared.Rent(64);
                 return owner.Memory.Length;
             }
-            """, null, "PooledGC");
+            """);
         var violation = Assert.Single(result.Violations);
         Assert.Equal("KS004", violation.Rule.Id);
         Assert.Contains("owner object on every call", violation.Message);
     }
 
     [Fact]
-    public void Native_Memory_Is_Fine_At_Both_Levels()
-    {
-        const string Members = """
+    public void Native_Memory_Is_Fine()
+        => Clean(CheckMembers("""
             public unsafe int M()
             {
                 var p = (int*)System.Runtime.InteropServices.NativeMemory.Alloc(16);
@@ -180,8 +293,5 @@ public class KS006_ManagedPoolTests
                 System.Runtime.InteropServices.NativeMemory.Free(p);
                 return value;
             }
-            """;
-        Clean(VerifyAt(Members, null, "PooledGC"));
-        Clean(VerifyAt(Members, null, "NoGC"));
-    }
+            """));
 }

@@ -448,21 +448,23 @@ public class DiagnosticTests
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // The verifier on lowered code
+    // The allocation analyzer on lowered code
     // -----------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void A_Gc_Block_Passes_The_Verifier_And_Counts_As_An_AllowGC_Site()
+    public void An_Unmarked_Member_May_Allocate()
     {
         var built = Keen.Build("""
             using System.Collections.Generic;
-            [assembly: KeenSharp.PooledGC]
+            using KeenSharp;
+            [assembly: AllocationFree]
 
             public static class T
             {
+                [AllocationFree(false)]
                 public static int Count()
                 {
-                    gc { var list = new List<int> { 1, 2, 3 }; }
+                    var list = new List<int> { 1, 2, 3 };
                     return list.Count;
                 }
             }
@@ -471,19 +473,18 @@ public class DiagnosticTests
         using (pe)
         using (pdb)
         {
-            var result = AllocationVerifier.Verify(pe, pdb);
-            Assert.True(result.WasChecked);
+            var result = AllocationAnalyzer.Analyze(pe, pdb);
+            Assert.True(result.IsAssemblyMarked);
             Assert.Empty(result.Violations);
-            Assert.Equal(["T.Count: gc { } block (Test.keen:8)"], result.AllowGCSites);
         }
     }
 
     [Fact]
-    public void An_Allocation_Outside_A_Gc_Block_Is_Reported_At_The_Keen_Line()
+    public void An_Allocation_In_Marked_Code_Is_A_Warning_At_The_Keen_Line()
     {
         var built = Keen.Build("""
             using System.Collections.Generic;
-            [assembly: KeenSharp.PooledGC]
+            [assembly: KeenSharp.AllocationFree]
 
             public static class T
             {
@@ -498,19 +499,20 @@ public class DiagnosticTests
         using (pe)
         using (pdb)
         {
-            var violation = Assert.Single(AllocationVerifier.Verify(pe, pdb).Violations);
+            var violation = Assert.Single(AllocationAnalyzer.Analyze(pe, pdb).Violations);
             Assert.Equal("KS001", violation.Rule.Id);
+            Assert.Equal(Severity.Warning, violation.Rule.Severity);
             Assert.Equal("Test.keen", violation.File);
             Assert.Equal(8, violation.Line);
         }
     }
 
     [Fact]
-    public void Owned_Arrays_And_Allocators_Pass_The_Verifier_At_PooledGC()
+    public void Owned_Arrays_And_Allocators_Pass_The_Allocation_Check()
     {
         var built = Keen.Build("""
             using KeenSharp;
-            [assembly: KeenSharp.PooledGC]
+            [assembly: AllocationFree]
 
             public struct Line
             {
@@ -522,7 +524,7 @@ public class DiagnosticTests
                 using new Pool<int>(capacity: 8, slotLength: 16);
                 private Line[] _lines;
 
-                [AllowGC("setup")]
+                [AllocationFree(false)]
                 public Grid() { _lines = new Line[4]; }
 
                 public void Fill(int i, int n) => _lines[i].Cells = new int[n];
@@ -541,9 +543,10 @@ public class DiagnosticTests
         using (pe)
         using (pdb)
         {
-            var result = AllocationVerifier.Verify(pe, pdb);
+            var result = AllocationAnalyzer.Analyze(pe, pdb);
             Assert.True(result.WasChecked);
             Assert.Empty(result.Violations);
+            Assert.True(result.PoolCalls > 0);
         }
     }
 

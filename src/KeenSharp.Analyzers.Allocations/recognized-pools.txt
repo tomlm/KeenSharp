@@ -1,12 +1,12 @@
-# Managed pools the verifier recognizes.
+# Managed allocators and pools the allocation analyzer recognizes.
 #
-# At the PooledGC level, calls into these are allowed: they hand out GC memory that is reused, so steady-state code
-# that rents and returns through them makes no new GC allocations. At the NoGC level they are rejected (KS006): the
-# memory still lives on the GC heap. Creating a pool that is a class (new DefaultObjectPool<T>(...)) is a GC
-# allocation at either level (KS001); do it once, in an [AllowGC] member.
+# Calls into these are allowed in [AllocationFree] code: they hand out memory that is reused, so steady-state code that
+# rents and returns through them makes no new GC allocations. The analyzer counts them, so they stay visible. Native
+# backings (KeenSharp.Native) are allowed too, without a listing: they never touch the GC heap. Creating a pool that
+# is a class (new DefaultObjectPool<T>(...)) is still a GC allocation (KS001); do it once, in unmarked setup code.
 #
-# A pool member that allocates on every call is listed in allocating-members.txt too, so KS004 reports it at both
-# levels: MemoryPool<T>.Rent (an IMemoryOwner<T> object per call) and MemoryOwner<T>.Allocate (a MemoryOwner<T>).
+# A pool member that allocates on every call is listed in allocating-members.txt too, so KS004 still reports it:
+# MemoryPool<T>.Rent (an IMemoryOwner<T> object per call) and MemoryOwner<T>.Allocate (a MemoryOwner<T>).
 #
 # One entry per line: <type full name, generic arity as `N>::<member name>, or ::* for every member of the type.
 # A type also covers types derived from it. Lines starting with # are comments.

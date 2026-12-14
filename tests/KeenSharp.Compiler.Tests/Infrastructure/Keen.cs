@@ -33,7 +33,7 @@ internal static class Keen
         .Split(Path.PathSeparator)
         .Where(p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal) || Path.GetFileName(p) is "netstandard.dll" or "mscorlib.dll")
         .Append(typeof(Pool<>).Assembly.Location)
-        .Append(typeof(AllowGCAttribute).Assembly.Location)
+        .Append(typeof(AllocationFreeAttribute).Assembly.Location)
         .Append(typeof(OwnedAttribute).Assembly.Location)
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
@@ -136,7 +136,7 @@ internal static class Keen
         }
     }
 
-    /// <summary>Emits the lowered assembly with a portable PDB, for the verifier and PDB tests.</summary>
+    /// <summary>Emits the lowered assembly with a portable PDB, for the allocation analyzer and PDB tests.</summary>
     public static (MemoryStream Pe, MemoryStream Pdb) Emit(Built built)
     {
         var pe = new MemoryStream();

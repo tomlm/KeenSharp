@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace KeenSharp.Analyzers.Allocations;
 
-/// <summary>One allocation the verifier found.</summary>
+/// <summary>One allocation the analyzer found.</summary>
 /// <param name="Rule">The rule it breaks.</param>
 /// <param name="Member">The user-visible member that contains it (for a lambda or iterator, the method that declares it).</param>
 /// <param name="Message">What allocates and how to avoid it.</param>
@@ -13,8 +13,8 @@ namespace KeenSharp.Analyzers.Allocations;
 public sealed record Violation(Rule Rule, string Member, string Message, string? File, int Line, int Column, int ILOffset)
 {
     /// <summary>
-    /// Formats the violation as an MSBuild canonical message (<c>file(line,col): error KS001: ...</c>), so build
-    /// output and IDEs show it as a clickable error.
+    /// Formats the violation as an MSBuild canonical message (<c>file(line,col): warning KS001: ...</c>), so build
+    /// output and IDEs show it as a clickable warning.
     /// </summary>
     /// <param name="assemblyPath">The origin to use when there is no source location.</param>
     public string ToMSBuildString(string assemblyPath)

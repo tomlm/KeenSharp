@@ -34,8 +34,7 @@ namespace KeenSharp;
 /// </para>
 /// <para>
 /// Unlike KeenSharp.Native's <c>NativePool&lt;T&gt;</c>, <typeparamref name="T"/> may be any type, and a lease's
-/// <see cref="Lease{T}.Memory"/> works with <see cref="Memory{T}"/>-based APIs directly. The arrays live on the GC heap,
-/// so the verifier rejects this pool in a <c>[assembly: NoGC]</c> assembly (KS006).
+/// <see cref="Lease{T}.Memory"/> works with <see cref="Memory{T}"/>-based APIs directly. The arrays live on the GC heap.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The element type of a buffer.</typeparam>
@@ -47,7 +46,6 @@ public struct Pool<T> : IDisposable
     /// <summary>Creates a pool of up to <paramref name="capacity"/> buffers, each <paramref name="slotLength"/> elements long.</summary>
     /// <param name="capacity">The most leases that can be out at once.</param>
     /// <param name="slotLength">The elements in each buffer: 1 for one value, or a buffer size such as 4096.</param>
-    [AllowGC("pool setup: the bookkeeping arrays and the private ArrayPool, created once per pool")]
     public Pool(int capacity, int slotLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
@@ -166,18 +164,15 @@ public struct Pool<T> : IDisposable
     private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(Pool<T>));
 
     // Panics: formatting the message allocates, which is fine on the way out.
-    [AllowGC("panic message")]
     [DoesNotReturn]
     private static void ThrowExhausted(int capacity)
         => throw new InvalidOperationException($"All {capacity} leases of the Pool<{typeof(T).Name}> are in use.");
 
-    [AllowGC("panic message")]
     [DoesNotReturn]
     private static void ThrowLengthOutOfRange(int length, int slotLength)
         => throw new ArgumentOutOfRangeException(
             nameof(length), length, $"A Pool<{typeof(T).Name}> hands out buffers of up to {slotLength} elements.");
 
-    [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
             $"A Pool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
@@ -305,7 +300,6 @@ internal sealed class PoolState<T>
     private readonly int[] _freeStack;
     private readonly int[] _generations;
 
-    [AllowGC("pool setup: the bookkeeping arrays and the private ArrayPool, created once per pool")]
     public PoolState(int capacity, int slotLength)
     {
         Capacity = capacity;

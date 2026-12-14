@@ -1,39 +1,34 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using KeenSharp.Analyzers.Allocations;
 
 namespace KeenSharp.Analyzers.Allocations.Cli;
 
 /// <summary>
-/// keensharp-allocations: checks a compiled assembly against its declared allocation level ([assembly: PooledGC] or
-/// [assembly: NoGC]) and prints violations in MSBuild format.
-/// Exit codes: 0 clean (or nothing to check), 1 errors found, 2 bad usage or an unreadable assembly.
+/// keensharp-allocations: checks the code a compiled assembly marks [AllocationFree] for GC allocations and prints each
+/// one as an MSBuild-format warning.
+/// Exit codes: 0 when the assembly was read (with or without warnings), 2 for bad usage or an unreadable assembly.
 /// </summary>
 internal static class Program
 {
     private const string Usage = """
         Usage: keensharp-allocations <assembly> [options]
 
-        Checks an assembly against the allocation level it declares:
-          [assembly: PooledGC]  no new GC allocations in steady state; recognized managed pools are allowed.
-          [assembly: NoGC]      no GC allocations at all; managed pools are rejected too (KS006).
+        Reports GC allocations, as warnings, in the code the assembly marks [AllocationFree]: members, types, or the
+        whole assembly with [assembly: AllocationFree]. [AllocationFree(false)] leaves a member or type out.
 
         Options:
           --ref <path>         A referenced assembly or a directory of them (repeatable).
           --refs-file <path>   A file listing referenced assemblies, one path per line.
-          --level <level>      The level the build expects (PooledGC or NoGC); fail with KS000 if the assembly
-                               declares another level, or none.
-          --all                Check an assembly that declares no level, at the PooledGC level.
-          --quiet              Print only violations.
+          --all                Check every method body, as if the assembly were marked [assembly: AllocationFree].
+          --quiet              Print only warnings.
           -h, --help           Show this help.
         """;
 
     public static int Main(string[] args)
     {
         string? assemblyPath = null;
-        var options = new VerifierOptions();
+        var options = new AllocationAnalyzerOptions();
         var quiet = false;
 
         for (var i = 0; i < args.Length; i++)
@@ -53,17 +48,8 @@ internal static class Program
                     }
 
                     break;
-                case "--level" when i + 1 < args.Length:
-                    if (!Enum.TryParse<VerificationLevel>(args[++i], ignoreCase: true, out var level) || level == VerificationLevel.None)
-                    {
-                        Console.Error.WriteLine("keensharp-allocations: unknown level '" + args[i] + "'; use PooledGC or NoGC.");
-                        return 2;
-                    }
-
-                    options.ExpectedLevel = level;
-                    break;
                 case "--all":
-                    options.RequireLevelMarker = false;
+                    options.CheckAll = true;
                     break;
                 case "--quiet":
                     quiet = true;
@@ -87,31 +73,15 @@ internal static class Program
             return 2;
         }
 
-        VerificationResult result;
+        AllocationAnalysis result;
         try
         {
-            result = AllocationVerifier.Verify(assemblyPath, options);
+            result = AllocationAnalyzer.Analyze(assemblyPath, options);
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"{assemblyPath}: error KS000: cannot read the assembly: {ex.Message}");
+            Console.Error.WriteLine($"{assemblyPath}: error {Rules.KS000_UnreadableAssembly.Id}: cannot read the assembly: {ex.Message}");
             return 2;
-        }
-
-        var name = Path.GetFileName(assemblyPath);
-        if (!result.WasChecked)
-        {
-            foreach (var violation in result.Violations)
-            {
-                Console.WriteLine(violation.ToMSBuildString(assemblyPath));
-            }
-
-            if (!quiet && !result.HasErrors)
-            {
-                Console.WriteLine($"keensharp-allocations: {name} declares no level ([assembly: PooledGC] or [assembly: NoGC]); nothing to check.");
-            }
-
-            return result.HasErrors ? 1 : 0;
         }
 
         foreach (var violation in result.Violations)
@@ -121,19 +91,12 @@ internal static class Program
 
         if (!quiet)
         {
-            var errors = result.Violations.Count(v => v.Rule.Severity == Severity.Error);
-            var warnings = result.Violations.Count - errors;
-            Console.WriteLine(
-                $"keensharp-allocations: {name} [{LevelText(result)}]: {result.MethodsChecked} methods checked, {errors} error(s), {warnings} warning(s), {result.AllowGCSites.Count} [AllowGC] site(s).");
-            foreach (var site in result.AllowGCSites)
-            {
-                Console.WriteLine("  [AllowGC] " + site);
-            }
+            var name = Path.GetFileName(assemblyPath);
+            Console.WriteLine(result.WasChecked
+                ? $"keensharp-allocations: {name}: {result.MethodsChecked} [AllocationFree] methods checked, {result.Violations.Count} warning(s), {result.PoolCalls} allocator or pool call(s)."
+                : $"keensharp-allocations: {name} marks nothing [AllocationFree]; nothing to check.");
         }
 
-        return result.HasErrors ? 1 : 0;
+        return 0;
     }
-
-    private static string LevelText(VerificationResult result)
-        => result.DeclaredLevel == VerificationLevel.None ? result.Level + ", unmarked (--all)" : result.Level.ToString();
 }

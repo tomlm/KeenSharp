@@ -4,8 +4,9 @@ using Mono.Cecil;
 namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
-/// The managed pools the verifier recognizes, read from the embedded <c>recognized-pools.txt</c>: calls into them are
-/// allowed at the <c>PooledGC</c> level and rejected at the <c>NoGC</c> level (KS006).
+/// The managed allocators and pools the analyzer recognizes, read from the embedded <c>recognized-pools.txt</c>. Calls
+/// into them are allowed (they reuse memory) and counted in <see cref="AllocationAnalysis.PoolCalls"/>; a pool member
+/// that allocates on every call is also listed in <c>allocating-members.txt</c>, so KS004 still reports it.
 /// </summary>
 internal sealed class RecognizedPools
 {
