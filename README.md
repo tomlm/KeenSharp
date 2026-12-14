@@ -15,7 +15,7 @@ The full design is in [docs/design.md](docs/design.md); progress is in [docs/pla
 
 Milestone 2 adds the `.ks` front end ([docs/milestone2.md](docs/milestone2.md)). Phases 1 and 2 are in: `move` and
 `take`, owned classes and structs with compiler-written drops, owned arrays, `using new` allocators routing `new T[n]`,
-consuming methods (`[ConsumesThis]`, with `[ReturnsThis]` inferred), the build integration, and the terminal cell buffer written in `.ks`. See [Writing Keen#](#writing-keen)
+consuming methods (`[Consuming]`, with `[return: This]` inferred), the build integration, and the terminal cell buffer written in `.ks`. See [Writing Keen#](#writing-keen)
 below and [samples/Keen.Samples](samples/Keen.Samples).
 
 Milestone 1 added no new syntax. It proved the memory-efficiency claim with plain C#, using:

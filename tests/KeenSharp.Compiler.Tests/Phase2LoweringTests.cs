@@ -477,11 +477,11 @@ public class Phase2LoweringTests
             """));
 
     // -----------------------------------------------------------------------------------------------------------------
-    // Consuming methods (rule 10): [ConsumesThis]
+    // Consuming methods (rule 10): [Consuming]
     // -----------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A <c>[ConsumesThis]</c> method drops its receiver when it returns, once: the call moves the local with a clearing
+    /// A <c>[Consuming]</c> method drops its receiver when it returns, once: the call moves the local with a clearing
     /// move, so its own drop at the end of the block finds it empty. <c>(move c).Build()</c> still works.
     /// </summary>
     [Fact]
@@ -493,7 +493,7 @@ public class Phase2LoweringTests
 
                 public Builder(string name) => _part = new Res(name);
 
-                [Patina.ConsumesThis]
+                [Patina.Consuming]
                 public string Build()
                 {
                     Log.Add("build " + _part.Name);
@@ -519,7 +519,7 @@ public class Phase2LoweringTests
             }
             """));
 
-    /// <summary>An owned struct's <c>[ConsumesThis]</c> method drops the receiver too; the caller's copy is left empty.</summary>
+    /// <summary>An owned struct's <c>[Consuming]</c> method drops the receiver too; the caller's copy is left empty.</summary>
     [Fact]
     public async Task A_Consuming_Method_On_An_Owned_Struct()
         => Assert.Equal("complete h,drop h,after", await RunAsync("""
@@ -529,7 +529,7 @@ public class Phase2LoweringTests
 
                 public Handle(string name) => Part = new Res(name);
 
-                [Patina.ConsumesThis]
+                [Patina.Consuming]
                 public string Complete()
                 {
                     Log.Add("complete " + Part.Name);
@@ -571,7 +571,7 @@ public class Phase2LoweringTests
                     return this;
                 }
 
-                [Patina.ConsumesThis] public Request Build() => new Request(take _body!);
+                [Patina.Consuming] public Request Build() => new Request(take _body!);
             }
 
             public static class T
@@ -584,7 +584,7 @@ public class Phase2LoweringTests
                     }
                     {
                         var b = new RequestBuilder();
-                        b.Body("y");                // a borrow of 'b' ([ReturnsThis], inferred)
+                        b.Body("y");                // a borrow of 'b' ([return: This], inferred)
                         var request = b.Build();
                         Log.Add("built " + request.Name);
                     }

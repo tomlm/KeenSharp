@@ -108,16 +108,16 @@ public class DesugarTests
     /// that replaced it, and it is removed so the rest of the file still binds.
     /// </summary>
     [Theory]
-    [InlineData("public R Build(move this) { }", "public R Build() { }", "write '[ConsumesThis] public R Build()'")]
-    [InlineData("public B Url(move this, string u) => this;", "public B Url(string u) => this;", "write '[ConsumesThis] public R Url(...)'")]
-    [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>() where T : new() { }", "write '[ConsumesThis] public R Open()'")]
-    public void Move_This_Parameters_Are_KEEN001_Pointing_At_ConsumesThis(string keen, string expected, string message)
+    [InlineData("public R Build(move this) { }", "public R Build() { }", "write '[Consuming] public R Build()'")]
+    [InlineData("public B Url(move this, string u) => this;", "public B Url(string u) => this;", "write '[Consuming] public R Url(...)'")]
+    [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>() where T : new() { }", "write '[Consuming] public R Open()'")]
+    public void Move_This_Parameters_Are_KEEN001_Pointing_At_Consuming(string keen, string expected, string message)
     {
         var result = Desugarer.Desugar(keen, "Test.ks");
         Assert.Equal(expected, result.Text);
         var diagnostic = Assert.Single(result.Diagnostics);
         Assert.Equal("KEEN001", diagnostic.Id);
-        Assert.StartsWith("'move this' was replaced by the [ConsumesThis] attribute: ", diagnostic.GetMessage());
+        Assert.StartsWith("'move this' was replaced by the [Consuming] attribute: ", diagnostic.GetMessage());
         Assert.Contains(message, diagnostic.GetMessage());
         Assert.Equal(keen.IndexOf("move this"), diagnostic.Location.GetLineSpan().StartLinePosition.Character);
     }
@@ -186,9 +186,9 @@ public class DesugarTests
 
     [Theory]
     [InlineData("Send(move new Frame());", "move new", "A temporary")]
-    [InlineData("var x = take this;", "take this", "[ConsumesThis]")]
-    [InlineData("Send(move this);", "move this", "[ConsumesThis]")]
-    [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "write '[ConsumesThis] public R M(...)'")]
+    [InlineData("var x = take this;", "take this", "[Consuming]")]
+    [InlineData("Send(move this);", "move this", "[Consuming]")]
+    [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "write '[Consuming] public R M(...)'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
     {
         var result = Desugarer.Desugar(keen, "Test.ks");

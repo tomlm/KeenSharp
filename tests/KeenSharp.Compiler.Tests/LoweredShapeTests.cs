@@ -225,8 +225,8 @@ public class LoweredShapeTests
     [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, global::KeenSharp.OwnedArray<byte>.New(n));")]
     // Rule 4 for ref-returning calls and elements, and take of a ref-returning call.
     [InlineData("global::KeenSharp.Drop.Replace(ref At(0), global::Patina.Own.Take(ref At(1)));")]
-    // Rule 10: a method that returns 'this' is [ReturnsThis].
-    [InlineData("[global::Patina.ReturnsThis] public Screen Done() => this;")]
+    // Rule 10: a method that returns 'this' is [return: This].
+    [InlineData("[return: global::Patina.This] public Screen Done() => this;")]
     public void Phase2_Lowered_Code_Contains(string fragment)
         => Assert.Contains(fragment, Lowered2);
 
@@ -277,13 +277,13 @@ public class LoweredShapeTests
 
             public class B
             {
-                [ConsumesThis] public int Build() => 1;
+                [Consuming] public int Build() => 1;
             }
             """);
-        Assert.Contains("[ConsumesThis] public int Build()", lowered);
+        Assert.Contains("[Consuming] public int Build()", lowered);
         Assert.Contains("return 1;", lowered);
         Assert.Contains("this.Dispose();", lowered);
-        Assert.DoesNotContain("ReturnsThis", lowered);
+        Assert.DoesNotContain("Patina.This]", lowered);
     }
 
     [Fact]
@@ -292,15 +292,15 @@ public class LoweredShapeTests
         var lowered = Keen.LowerText("""
             public class B
             {
-                [Patina.ConsumesThis] public B Self() => this;
-                [Patina.ConsumesThis] public int Finish() { return Done(); }
-                [Patina.ConsumesThis] public int Done() => 1;
+                [Patina.Consuming] public B Self() => this;
+                [Patina.Consuming] public int Finish() { return Done(); }
+                [Patina.Consuming] public int Done() => 1;
             }
             """);
-        Assert.Contains("[Patina.ConsumesThis] public B Self() => this;", lowered);
-        Assert.Contains("[Patina.ConsumesThis] public int Finish() { return Done(); }", lowered);
+        Assert.Contains("[Patina.Consuming] public B Self() => this;", lowered);
+        Assert.Contains("[Patina.Consuming] public int Finish() { return Done(); }", lowered);
         Assert.Single(lowered.Split("this.Dispose();")[1..]);   // Done's own drop only
-        Assert.DoesNotContain("ReturnsThis", lowered);           // never with [ConsumesThis] (PAT031)
+        Assert.DoesNotContain("Patina.This]", lowered);           // never with [Consuming] (PAT031)
     }
 
     [Fact]
@@ -309,7 +309,7 @@ public class LoweredShapeTests
         var lowered = Keen.LowerText("""
             public class B
             {
-                [Patina.ConsumesThis] public int Build() => 1;
+                [Patina.Consuming] public int Build() => 1;
             }
 
             public static class S
@@ -333,7 +333,7 @@ public class LoweredShapeTests
 
         public interface IStep
         {
-            [ReturnsThis] IStep Step();
+            [return: This] IStep Step();
         }
 
         public abstract class Base
@@ -371,9 +371,9 @@ public class LoweredShapeTests
 
             public override Base Abstract() => this;
 
-            [ReturnsThis] public B Written() => this;
+            [return: This] public B Written() => this;
 
-            [Patina.ReturnsThis] public B WrittenQualified() { return this; }
+            [return: Patina.This] public B WrittenQualified() { return this; }
 
             public B Other() => new B();
 
@@ -404,13 +404,13 @@ public class LoweredShapeTests
 
     private static readonly string ReturnsThisLowered = Keen.LowerText(ReturnsThisTypes);
 
-    /// <summary>A non-abstract instance method of a .ks class whose every return is 'this' gets [ReturnsThis].</summary>
+    /// <summary>A non-abstract instance method of a .ks class whose every return is 'this' gets [return: This].</summary>
     [Theory]
-    [InlineData("[global::Patina.ReturnsThis] public B Arrow() => this;")]
-    [InlineData("    /// <summary>Every return is 'this'; throwing is fine.</summary>\n    [global::Patina.ReturnsThis] public B Block(int n)")]
-    [InlineData("[global::Patina.ReturnsThis] public IStep Step() => this;")]
-    [InlineData("[global::Patina.ReturnsThis] public object AsObject() => this;")]
-    [InlineData("[global::Patina.ReturnsThis] public override Base Abstract() => this;")]
+    [InlineData("[return: global::Patina.This] public B Arrow() => this;")]
+    [InlineData("    /// <summary>Every return is 'this'; throwing is fine.</summary>\n    [return: global::Patina.This] public B Block(int n)")]
+    [InlineData("[return: global::Patina.This] public IStep Step() => this;")]
+    [InlineData("[return: global::Patina.This] public object AsObject() => this;")]
+    [InlineData("[return: global::Patina.This] public override Base Abstract() => this;")]
     public void ReturnsThis_Is_Inferred(string fragment)
         => Assert.Contains(fragment, ReturnsThisLowered.Replace("\r\n", "\n"));
 
@@ -423,7 +423,7 @@ public class LoweredShapeTests
     [InlineData("public string Name => \"b\";")]
     [InlineData("public void Nothing() { }")]
     [InlineData("public abstract Base Abstract();")]
-    [InlineData("[ReturnsThis] IStep Step();")]
+    [InlineData("[return: This] IStep Step();")]
     [InlineData("public S Copy() => this;")]
     public void ReturnsThis_Is_Not_Inferred(string declaration)
     {
@@ -432,10 +432,10 @@ public class LoweredShapeTests
         Assert.Equal(declaration, line.Trim());
     }
 
-    /// <summary>Where the user wrote [ReturnsThis] (either spelling), the compiler doesn't add a second one.</summary>
+    /// <summary>Where the user wrote [return: This] (either spelling), the compiler doesn't add a second one.</summary>
     [Theory]
-    [InlineData("[ReturnsThis] public B Written() => this;")]
-    [InlineData("[Patina.ReturnsThis] public B WrittenQualified() { return this; }")]
+    [InlineData("[return: This] public B Written() => this;")]
+    [InlineData("[return: Patina.This] public B WrittenQualified() { return this; }")]
     public void ReturnsThis_Already_Written_Is_Not_Repeated(string declaration)
     {
         var lines = ReturnsThisLowered.Replace("\r\n", "\n").Split('\n');

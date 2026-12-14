@@ -153,7 +153,7 @@ public static class Desugarer
             if (next.IsKind(SyntaxKind.ThisKeyword) && last == i + 1)
             {
                 diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(keyword.SpanStart, next.Span.End),
-                    $"'{keyword.Text} this' isn't valid: 'this' can't be moved out of. A method that takes ownership of its receiver is marked [ConsumesThis] (Patina), as in '[ConsumesThis] public R Build()', and calling it moves the receiver."));
+                    $"'{keyword.Text} this' isn't valid: 'this' can't be moved out of. A method that takes ownership of its receiver is marked [Consuming] (Patina), as in '[Consuming] public R Build()', and calling it moves the receiver."));
                 return i + 1;
             }
 
@@ -187,7 +187,7 @@ public static class Desugarer
     /// <summary>
     /// Whether <c>move this</c> at <paramref name="i"/> opens a method's parameter list: <c>M(move this)</c> or
     /// <c>M(move this, int x)</c>, where the list is followed by a body (<c>{</c>, <c>=&gt;</c> or <c>where</c>). That was
-    /// an earlier draft's consuming method, now <c>[ConsumesThis]</c>.
+    /// an earlier draft's consuming method, now <c>[Consuming]</c>.
     /// </summary>
     private static bool IsReceiverParameter(SyntaxToken[] tokens, int[] partners, int i)
     {
@@ -229,7 +229,7 @@ public static class Desugarer
         var name = tokens[n].Text;
         var rest = tokens[i + 2].IsKind(SyntaxKind.CloseParenToken) ? string.Empty : "...";
         diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End),
-            $"'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R {name}({rest})' (with 'using Patina;')."));
+            $"'move this' was replaced by the [Consuming] attribute: write '[Consuming] public R {name}({rest})' (with 'using Patina;')."));
 
         var end = tokens[i + 2].IsKind(SyntaxKind.CommaToken) ? tokens[i + 3].SpanStart : tokens[close].SpanStart;
         edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, end), string.Empty));

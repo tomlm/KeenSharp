@@ -19,9 +19,9 @@ namespace KeenSharp.Compiler;
 ///   array, as in C#), and <c>new(pool) T[n]</c> to <c>new OwnedArray&lt;T&gt;(pool.New(n))</c>. <c>Span&lt;T&gt; s =
 ///   new(x) T[n];</c> takes a span from a pool (<c>x.Rent</c>, returned at the end of the block) or an arena
 ///   (<c>x.NewArray&lt;T&gt;</c>, freed with it).</item>
-///   <item>Rule 10: a <c>[ConsumesThis]</c> method drops its receiver when it returns, unless the body moved it; a call
+///   <item>Rule 10: a <c>[Consuming]</c> method drops its receiver when it returns, unless the body moved it; a call
 ///   on an owned local or parameter moves the receiver with <c>Own.Move(ref x)</c>. A method that returns <c>this</c> on
-///   every path gets <c>[ReturnsThis]</c>.</item>
+///   every path gets <c>[return: This]</c>.</item>
 /// </list>
 /// </summary>
 internal sealed partial class Lowerer
@@ -328,7 +328,7 @@ internal sealed partial class Lowerer
     // ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A call of a <c>[ConsumesThis]</c> method on an owned local or parameter, <c>b.Build()</c>: the receiver moves with
+    /// A call of a <c>[Consuming]</c> method on an owned local or parameter, <c>b.Build()</c>: the receiver moves with
     /// Patina's clearing move, <c>global::Patina.Own.Move(ref b).Build()</c>. Patina would move <c>b</c> anyway; clearing
     /// it keeps the drop at the end of its scope from disposing the builder a second time. Null for any other call.
     /// </summary>
@@ -350,8 +350,8 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// Whether the body of a <c>[ConsumesThis]</c> method moves <c>this</c> itself: it returns <c>this</c>, passes it to
-    /// an owning parameter, or calls another <c>[ConsumesThis]</c> method on it. Then the compiler writes no drop, and
+    /// Whether the body of a <c>[Consuming]</c> method moves <c>this</c> itself: it returns <c>this</c>, passes it to
+    /// an owning parameter, or calls another <c>[Consuming]</c> method on it. Then the compiler writes no drop, and
     /// Patina checks that every path releases or moves the receiver (PAT001).
     /// </summary>
     private bool MovesThis(MethodDeclarationSyntax node)
@@ -388,7 +388,7 @@ internal sealed partial class Lowerer
         => ((SyntaxNode?)node.Body ?? node.ExpressionBody)?.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)) ?? [];
 
     /// <summary>
-    /// Rule 10: a <c>[ConsumesThis]</c> method's body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the
+    /// Rule 10: a <c>[Consuming]</c> method's body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the
     /// receiver drops when the method returns, the way Patina wants <c>this</c> discharged (released on every path).
     /// Fields the body took are empty by then.
     /// </summary>
@@ -399,9 +399,9 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// Whether to emit <c>[ReturnsThis]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.ks</c>
+    /// Whether to emit <c>[return: This]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.ks</c>
     /// class whose every <c>return</c> (or expression body) is <c>this</c>, returning the class, a base class or an
-    /// interface of it. Not when the method already says so, or is <c>[ConsumesThis]</c> (PAT031). A struct's
+    /// interface of it. Not when the method already says so, or is <c>[Consuming]</c> (PAT031). A struct's
     /// <c>return this</c> is a copy, not the receiver, so structs are left alone.
     /// </summary>
     private bool InfersReturnsThis(MethodDeclarationSyntax node, IMethodSymbol symbol)

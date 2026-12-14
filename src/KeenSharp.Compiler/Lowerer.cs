@@ -23,7 +23,7 @@ namespace KeenSharp.Compiler;
 ///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
 ///   allocators.</item>
 ///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
-///   consuming methods (rule 10, <c>[ConsumesThis]</c>, and <c>[ReturnsThis]</c> inferred).</item>
+///   consuming methods (rule 10, <c>[Consuming]</c>, and <c>[return: This]</c> inferred).</item>
 /// </list>
 /// Every token copied from the source carries its <c>.ks</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
@@ -594,7 +594,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         }
         else if (InfersReturnsThis(node, symbol))
         {
-            visited = AddAttribute(visited, "global::Patina.ReturnsThis");
+            visited = AddAttribute(visited, "return: global::Patina.This");
         }
 
         return AddResultRegion(visited, symbol);

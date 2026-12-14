@@ -803,15 +803,16 @@ internal sealed class OwnershipFacts
             && !(parameter.ContainingSymbol is IMethodSymbol method && HasReleasesFor(method, parameter));
 
     /// <summary>
-    /// Whether <paramref name="method"/> consumes its receiver: Patina's <c>[ConsumesThis]</c> on the method, a method
+    /// Whether <paramref name="method"/> consumes its receiver: Patina's <c>[Consuming]</c> on the method, a method
     /// it overrides, or an interface method it implements (Patina reads the contract the same way).
     /// </summary>
     public static bool IsConsuming(IMethodSymbol? method)
         => method is { IsStatic: false, MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation }
-            && HasReceiverContract(method, "ConsumesThisAttribute");
+            && HasReceiverContract(method, "ConsumingAttribute");
 
-    /// <summary>Whether <paramref name="method"/> carries Patina's <c>[ReturnsThis]</c> itself.</summary>
-    public static bool DeclaresReturnsThis(IMethodSymbol method) => HasPatinaAttribute(method, "ReturnsThisAttribute");
+    /// <summary>Whether <paramref name="method"/> carries Patina's <c>[return: This]</c> itself (on its return value).</summary>
+    public static bool DeclaresReturnsThis(IMethodSymbol method)
+        => method.GetReturnTypeAttributes().Any(a => IsPatina(a.AttributeClass, "ThisAttribute"));
 
     private static bool HasReceiverContract(IMethodSymbol method, string attribute)
     {

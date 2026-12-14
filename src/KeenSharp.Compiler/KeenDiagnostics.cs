@@ -26,7 +26,7 @@ public static class KeenDiagnostics
     // language no longer has allocation levels. The ID is not reused.
 
     // KEEN004 is retired: it required 'move' on the receiver of a consuming method ('move this'). Consuming methods are
-    // Patina's [ConsumesThis] now, and the call site needs no 'move': Patina moves the receiver, and reports a borrowed
+    // Patina's [Consuming] now, and the call site needs no 'move': Patina moves the receiver, and reports a borrowed
     // one (PAT028). The ID is not reused.
 
     // KEEN005 is retired: it reported two allocators serving the same type in one scope ('using new' routing, named and
