@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The Keen# front end: desugars .keen source (move, take, gc { }) over Roslyn's lexer, binds it with Roslyn next to
-    the project's C# files and references, and lowers it to ordinary C# that Patina strict and the IL verifier check.
+    The Keen# front end: desugars .keen source (move, take, using new, new(x)) over Roslyn's lexer, binds it with Roslyn next to
+    the project's C# files and references, and lowers it to ordinary C# that Patina strict checks.
     Pure functions over text and a CSharpCompilation, so tests run it in memory; keensharp (KeenSharp.Compiler.Cli)
     runs it out of process for the build.
   -->

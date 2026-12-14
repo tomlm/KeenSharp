@@ -165,36 +165,20 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void KEEN003_New_Array_Without_An_Allocator_At_NoGC()
-    {
-        var code = """
-            public static class T
-            {
-                public static int M()
-                {
-                    var a = new int[4];
-                    return a.Length;
-                }
-            }
-            """;
-        Assert.Equal([At("KEEN003", code, "new int", "new")], KeenErrors(code, "[assembly: KeenSharp.NoGC]"));
-        Assert.Empty(KeenErrors(code, "[assembly: KeenSharp.PooledGC]"));
-    }
-
-    [Fact]
-    public void KEEN003_Is_Not_Reported_When_An_Allocator_Serves_The_Array()
+    public void New_Array_Without_An_Allocator_Is_Not_An_Error()
         => Assert.Empty(KeenErrors("""
             public static class T
             {
                 public static int M(Pool<int> pool)
                 {
-                    using new Pool<int>(capacity: 1, slotLength: 4);
                     var a = new int[4];
-                    var b = new(pool) int[2];
-                    return a.Length + b.Length;
+                    using new Pool<int>(capacity: 1, slotLength: 4);
+                    var b = new int[4];
+                    var c = new(pool) int[2];
+                    return a.Length + b.Length + c.Length;
                 }
             }
-            """, "[assembly: KeenSharp.NoGC]"));
+            """));
 
     [Fact]
     public void KEEN004_A_Consuming_Method_On_A_Variable_Without_Move()

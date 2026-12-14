@@ -2,7 +2,7 @@ using System.Linq;
 
 namespace KeenSharp.Compiler.Tests;
 
-/// <summary>The token-level desugaring of <c>move</c>, <c>take</c> and <c>gc { }</c>, as golden text.</summary>
+/// <summary>The token-level desugaring of <c>move</c>, <c>take</c>, allocators and consuming methods, as golden text.</summary>
 public class DesugarTests
 {
     private static string Desugar(string text)
@@ -58,45 +58,11 @@ public class DesugarTests
     public void Consuming_Methods(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
 
-    [Fact]
-    public void Gc_Block_In_A_Statement_List_Loses_Its_Braces()
-        => Assert.Equal(
-            """
-            {
-                global::KeenSharp.Gc.Begin();  var client = new HttpClient(); global::KeenSharp.Gc.End();
-                client.Send();
-            }
-            """,
-            Desugar("""
-            {
-                gc { var client = new HttpClient(); }
-                client.Send();
-            }
-            """));
-
-    [Fact]
-    public void Gc_Block_Over_Several_Lines_Keeps_Its_Lines()
-        => Assert.Equal(
-            "global::KeenSharp.Gc.Begin(); \n    var a = new A();\n    if (x) { a.B(); }\nglobal::KeenSharp.Gc.End();",
-            Desugar("gc {\n    var a = new A();\n    if (x) { a.B(); }\n}"));
-
-    [Fact]
-    public void Gc_Block_As_An_Embedded_Statement_Keeps_Its_Braces()
-        => Assert.Equal(
-            "if (debug)  { global::KeenSharp.Gc.Begin(); Log(x.ToString()); global::KeenSharp.Gc.End(); }",
-            Desugar("if (debug) gc { Log(x.ToString()); }"));
-
-    [Fact]
-    public void Nested_Gc_Blocks()
-        => Assert.Equal(
-            "global::KeenSharp.Gc.Begin();  global::KeenSharp.Gc.Begin();  a(); global::KeenSharp.Gc.End(); b(); global::KeenSharp.Gc.End();",
-            Desugar("gc { gc { a(); } b(); }"));
-
     [Theory]
     [InlineData("""var s = "move x and take this.f";""")]
-    [InlineData("""var s = $"gc {{ {move} }}";""")]
+    [InlineData("""var s = $"move {{ {take} }}";""")]
     [InlineData(""""var s = """move x"""; """")]
-    [InlineData("// move x, take this.f, gc { }")]
+    [InlineData("// move x, take this.f")]
     [InlineData("/* move x */ int y;")]
     [InlineData("/// <summary>move x</summary>")]
     [InlineData("var c = 'm';")]
@@ -120,6 +86,8 @@ public class DesugarTests
     [InlineData("x.move(a); y.take = 2; z.gc();")]
     [InlineData("move(a); take(b);")]
     [InlineData("var o = new gc { A = 1 };")]
+    [InlineData("gc { a(); }")]
+    [InlineData("if (debug) gc { Log(x); }")]
     [InlineData("var x = @move;")]
     public void Contextual_Keywords_Stay_Identifiers_Elsewhere(string keen)
         => Assert.Equal(keen, Desugar(keen));
@@ -132,7 +100,7 @@ public class DesugarTests
             {
                 void M()
                 {
-                    gc { var a = new A(); }
+                    var a = new A();
                     Send(move a);
                     var b = take this.f;
                 }
@@ -156,7 +124,6 @@ public class DesugarTests
     [InlineData("Send(move new Frame());", "move new", "A temporary")]
     [InlineData("var x = take this;", "take this", "first parameter of a method")]
     [InlineData("Send(move this);", "move this", "consuming method")]
-    [InlineData("gc { a();", "gc", "no closing")]
     [InlineData("class C { using new; }", "using", "An allocator declaration")]
     [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "'params'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
