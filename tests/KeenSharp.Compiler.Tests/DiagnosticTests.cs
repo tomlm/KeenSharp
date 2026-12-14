@@ -180,13 +180,17 @@ public class DiagnosticTests
             }
             """));
 
+    /// <summary>
+    /// KEEN004 is retired: a <c>[ConsumesThis]</c> call needs no <c>move</c> on its receiver (Patina moves it), and
+    /// <c>(move c).Build()</c> still compiles. All three forms are quiet under Patina.
+    /// </summary>
     [Fact]
-    public void KEEN004_A_Consuming_Method_On_A_Variable_Without_Move()
+    public async Task A_Consuming_Call_Needs_No_Move_On_Its_Receiver()
     {
         var code = """
             public class Builder
             {
-                public int Build(move this) => 1;
+                [Patina.ConsumesThis] public int Build() => 1;
             }
 
             public static class T
@@ -200,7 +204,22 @@ public class DiagnosticTests
                 }
             }
             """;
-        Assert.Equal([At("KEEN004", code, "b.Build()", "b.Build")], KeenErrors(code));
+        Assert.Empty(KeenErrors(code));
+        Assert.Empty(await PatinaAsync(code));
+    }
+
+    [Fact]
+    public void Move_This_In_A_Declaration_Is_KEEN001_Pointing_At_ConsumesThis()
+    {
+        var code = """
+            public class Builder
+            {
+                public int Build(move this) => 1;
+            }
+            """;
+        Assert.Equal([At("KEEN001", code, "Build(move this)", "move this")], KeenErrors(code));
+        var message = Keen.Lower(Types + code).Diagnostics.Single().GetMessage();
+        Assert.Equal("'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R Build()' (with 'using Patina;').", message);
     }
 
     [Fact]
@@ -385,7 +404,7 @@ public class DiagnosticTests
         => Assert.Equal([$"PAT002 Test.keen:{First + 12}"], await PatinaAsync("""
             public class Builder
             {
-                public Res Build(move this) => new Res();
+                [Patina.ConsumesThis] public Res Build() => new Res();
                 public int Count => 1;
             }
 
@@ -394,8 +413,52 @@ public class DiagnosticTests
                 public static int M()
                 {
                     var b = new Builder();
-                    var r = (move b).Build();
+                    var r = b.Build();
                     return b.Count + r.Value;
+                }
+            }
+            """));
+
+    /// <summary>An <c>in</c> parameter is a borrow: calling a <c>[ConsumesThis]</c> method on it is PAT028.</summary>
+    [Fact]
+    public async Task A_Consuming_Call_On_An_In_Parameter_Is_PAT028()
+        => Assert.Equal([$"PAT028 Test.keen:{First + 8}"], await PatinaAsync("""
+            public class Builder
+            {
+                [Patina.ConsumesThis] public int Build() => 1;
+            }
+
+            public static class T
+            {
+                public static int M(in Builder b)
+                    => b.Build();
+            }
+            """));
+
+    /// <summary>
+    /// A fluent chain on a temporary is clean: the steps return 'this' (inferred [ReturnsThis]), so the temporary's
+    /// ownership flows through them into the consuming call. The same steps on a variable are borrows of it.
+    /// </summary>
+    [Fact]
+    public async Task A_Fluent_Chain_On_A_Temporary_Is_Clean()
+        => Assert.Empty(await PatinaAsync("""
+            public class Builder
+            {
+                private int _n;
+                public Builder Step() { _n++; return this; }
+                [Patina.ConsumesThis] public int Build() => _n;
+            }
+
+            public static class T
+            {
+                public static int M()
+                {
+                    var a = new Builder().Step().Step().Build();
+                    var b = new Builder();
+                    b.Step();
+                    b.Step().Step();
+                    var kept = new Builder().Step();
+                    return a + b.Build() + kept.Build();
                 }
             }
             """));

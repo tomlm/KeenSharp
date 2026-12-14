@@ -23,7 +23,7 @@ namespace KeenSharp.Compiler;
 ///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
 ///   allocators.</item>
 ///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
-///   consuming methods (rule 10).</item>
+///   consuming methods (rule 10, <c>[ConsumesThis]</c>, and <c>[ReturnsThis]</c> inferred).</item>
 /// </list>
 /// Every token copied from the source carries its <c>.keen</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
@@ -132,8 +132,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var marker = MarkerName(node);
         if (marker is null)
         {
-            CheckConsumingCall(node);
-            return base.VisitInvocationExpression(node);
+            return LowerConsumingCall(node) ?? base.VisitInvocationExpression(node);
         }
 
         if (marker == "NewIn")
@@ -283,11 +282,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node)
     {
         var visited = (ReturnStatementSyntax)base.VisitReturnStatement(node)!;
-        if (_consuming is { Keeps: true } && node.Expression is ThisExpressionSyntax)
-        {
-            return KeepThis(node, visited);
-        }
-
         return node.Expression is null || visited.Expression is null
             ? visited
             : visited.WithExpression(LowerReturnValue(node.Expression, visited.Expression));
@@ -564,11 +558,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     {
         var symbol = _model.GetDeclaredSymbol(node);
         var owned = RegisterOwnedParameters(node.ParameterList);
-        var outer = _consuming;
-        _consuming = OwnershipFacts.IsConsuming(symbol) ? new ConsumingContext(ReturnsThis(node.Body, node.ExpressionBody)) : null;
         var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node)!;
-        var consuming = _consuming;
-        _consuming = outer;
 
         if (symbol is not null && _facts.IsOwnedArray(symbol))
         {
@@ -582,7 +572,21 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
         }
 
-        return consuming is null ? visited : LowerConsumingMethod(node, visited, symbol!, consuming);
+        if (symbol is null)
+        {
+            return visited;
+        }
+
+        if (OwnershipFacts.IsConsuming(symbol) && _facts.IsKeenOwnedType(symbol.ContainingType) && !MovesThis(node))
+        {
+            visited = LowerConsumingMethod(node, visited, symbol);
+        }
+        else if (InfersReturnsThis(node, symbol))
+        {
+            visited = AddAttribute(visited, "global::Patina.ReturnsThis");
+        }
+
+        return visited;
     }
 
     public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
@@ -602,10 +606,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)
     {
         var owned = RegisterOwnedParameters(node.ParameterList);
-        var outer = _consuming;
-        _consuming = null;
         var visited = (LocalFunctionStatementSyntax)base.VisitLocalFunctionStatement(node)!;
-        _consuming = outer;
         if (_model.GetDeclaredSymbol(node) is IMethodSymbol function && _facts.IsOwnedArray(function))
         {
             visited = visited.WithReturnType(LowerDeclaredType(function.ReturnType, visited.ReturnType));

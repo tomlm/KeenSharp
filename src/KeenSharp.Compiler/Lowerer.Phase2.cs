@@ -18,20 +18,13 @@ namespace KeenSharp.Compiler;
 ///   <item>Rule 8: <c>new T[n]</c> where an owned array is expected lowers to <c>new OwnedArray&lt;T&gt;(alloc.New(n))</c>
 ///   for the nearest allocator serving <c>T[]</c> (<c>new(x) T[n]</c> names it), or to <c>OwnedArray&lt;T&gt;.New(n)</c>
 ///   (a GC array, as in C#) when none does.</item>
-///   <item>Rule 10: a consuming method (<c>move this</c>) drops its receiver when it returns, unless it returns <c>this</c>.</item>
+///   <item>Rule 10: a <c>[ConsumesThis]</c> method drops its receiver when it returns, unless the body moved it; a call
+///   on an owned local or parameter moves the receiver with <c>Own.Move(ref x)</c>. A method that returns <c>this</c> on
+///   every path gets <c>[ReturnsThis]</c>.</item>
 /// </list>
 /// </summary>
 internal sealed partial class Lowerer
 {
-    /// <summary>The name of the drop flag of a consuming method that may return <c>this</c>.</summary>
-    private const string KeepFlag = "__keenKeep";
-
-    /// <summary>The consuming method being lowered, if any.</summary>
-    private ConsumingContext? _consuming;
-
-    /// <param name="Keeps">The method returns <c>this</c> somewhere, so it needs a drop flag.</param>
-    private sealed record ConsumingContext(bool Keeps);
-
     // ---------------------------------------------------------------------------------------------------------------
     // Rule 6: owned array types
     // ---------------------------------------------------------------------------------------------------------------
@@ -107,30 +100,6 @@ internal sealed partial class Lowerer
         }
 
         return visited;
-    }
-
-    public override SyntaxNode? VisitParameterList(ParameterListSyntax node)
-    {
-        var visited = (ParameterListSyntax)base.VisitParameterList(node)!;
-        var index = -1;
-        for (var i = 0; i < node.Parameters.Count; i++)
-        {
-            if (node.Parameters[i].Identifier.ValueText == Desugarer.ConsumingParameterName
-                && _model.GetDeclaredSymbol(node.Parameters[i]) is { } parameter && OwnershipFacts.IsConsumingMarker(parameter))
-            {
-                index = i;
-            }
-        }
-
-        if (index < 0)
-        {
-            return visited;
-        }
-
-        // The marker parameter 'move this' became: the lowered method has no such parameter.
-        var parameters = visited.Parameters.Where((_, i) => i != index).ToList();
-        var separators = visited.Parameters.GetSeparators().Take(System.Math.Max(0, parameters.Count - 1));
-        return visited.WithParameters(SeparatedList(parameters, separators));
     }
 
     public override SyntaxNode? VisitPropertyDeclaration(PropertyDeclarationSyntax node)
@@ -437,58 +406,115 @@ internal sealed partial class Lowerer
     // Rule 10: consuming methods
     // ---------------------------------------------------------------------------------------------------------------
 
-    /// <summary>KEEN004: a consuming method's receiver must be <c>move x</c> or a temporary.</summary>
-    private void CheckConsumingCall(InvocationExpressionSyntax node)
+    /// <summary>
+    /// A call of a <c>[ConsumesThis]</c> method on an owned local or parameter, <c>b.Build()</c>: the receiver moves with
+    /// Patina's clearing move, <c>global::Patina.Own.Move(ref b).Build()</c>. Patina would move <c>b</c> anyway; clearing
+    /// it keeps the drop at the end of its scope from disposing the builder a second time. Null for any other call.
+    /// </summary>
+    private ExpressionSyntax? LowerConsumingCall(InvocationExpressionSyntax node)
     {
-        if (node.Expression is MemberBindingExpressionSyntax
+        if (node.Expression is not MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression } access
+            || ManagedVariable(access.Expression) is null
             || _model.GetSymbolInfo(node).Symbol is not IMethodSymbol method
-            || !OwnershipFacts.IsConsuming(method.OriginalDefinition))
+            || !OwnershipFacts.IsConsuming(method))
         {
-            return;
+            return null;
         }
 
-        var receiver = node.Expression is MemberAccessExpressionSyntax access ? access.Expression : null;
-        if (receiver is not null && OwnershipFacts.Strip(receiver) is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax)
-        {
-            return;
-        }
-
-        var text = receiver is null or ThisExpressionSyntax ? "this" : receiver.ToString();
-        Report(KeenDiagnostics.KEEN004_ConsumingReceiver, (SyntaxNode?)receiver ?? node, text == "this"
-            ? $"'{method.Name}' consumes its receiver ('move this'), and 'this' can't be moved here. Call it on a value you own: '(move x).{method.Name}(...)'."
-            : $"'{method.Name}' consumes its receiver ('move this'), but '{text}' would still own it. Write '(move {text}).{method.Name}(...)', or call it on a temporary.");
-    }
-
-    /// <summary>Whether a consuming method's body returns <c>this</c> (the receiver moves to the caller instead of dropping).</summary>
-    private static bool ReturnsThis(BlockSyntax? body, ArrowExpressionClauseSyntax? arrow)
-        => arrow?.Expression is ThisExpressionSyntax
-            || (body?.DescendantNodes().OfType<ReturnStatementSyntax>().Any(r => r.Expression is ThisExpressionSyntax) ?? false);
-
-    /// <summary><c>return this;</c> in a consuming method: <c>{ __keenKeep = true; return this; }</c>, so the drop is skipped.</summary>
-    private BlockSyntax KeepThis(ReturnStatementSyntax node, ReturnStatementSyntax visited)
-    {
-        var set = ParseStatement(KeepFlag + " = true;").WithTrailingTrivia(Space);
-        var block = Block(
-            Token(SyntaxKind.OpenBraceToken).WithTrailingTrivia(Space),
-            List<StatementSyntax>([set, visited.WithoutTrivia().WithTrailingTrivia(Space)]),
-            Token(SyntaxKind.CloseBraceToken));
-        return MapLike(block, node).WithTriviaFrom(visited);
+        var visited = (InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
+        var visitedAccess = (MemberAccessExpressionSyntax)visited.Expression;
+        var receiver = MapLike(OwnCall("Move", visitedAccess.Expression.WithoutTrivia()), access.Expression)
+            .WithTriviaFrom(visitedAccess.Expression);
+        return visited.WithExpression(visitedAccess.WithExpression(receiver));
     }
 
     /// <summary>
-    /// Rule 10: the body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the receiver drops when the method
-    /// returns; fields the body took are empty by then. With a <c>return this;</c>, a drop flag skips the drop.
+    /// Whether the body of a <c>[ConsumesThis]</c> method moves <c>this</c> itself: it returns <c>this</c>, passes it to
+    /// an owning parameter, or calls another <c>[ConsumesThis]</c> method on it. Then the compiler writes no drop, and
+    /// Patina checks that every path releases or moves the receiver (PAT001).
     /// </summary>
-    private MethodDeclarationSyntax LowerConsumingMethod(MethodDeclarationSyntax node, MethodDeclarationSyntax visited, IMethodSymbol symbol, ConsumingContext context)
+    private bool MovesThis(MethodDeclarationSyntax node)
     {
-        if (node.ExpressionBody?.Expression is ThisExpressionSyntax || !_facts.IsKeenOwnedType(symbol.ContainingType))
+        if (node.ExpressionBody is { } arrow && OwnershipFacts.Strip(arrow.Expression) is ThisExpressionSyntax)
         {
-            return visited;
+            return true;
         }
 
-        var drop = context.Keeps ? "if (!" + KeepFlag + ") this.Dispose();" : "this.Dispose();";
-        IReadOnlyList<StatementSyntax> prefix = context.Keeps ? [ParseStatement("var " + KeepFlag + " = false;")] : [];
-        var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, [drop], symbol, prefix);
+        foreach (var child in BodyNodes(node))
+        {
+            switch (child)
+            {
+                case ReturnStatementSyntax { Expression: { } value } when OwnershipFacts.Strip(value) is ThisExpressionSyntax:
+                    return true;
+                case ArgumentSyntax argument when OwnershipFacts.Strip(argument.Expression) is ThisExpressionSyntax
+                    && _model.GetOperation(argument) is IArgumentOperation { Parameter: { } parameter }
+                    && _facts.TakesOwnership(parameter):
+                    return true;
+                case InvocationExpressionSyntax call when _model.GetOperation(call) is IInvocationOperation
+                    {
+                        Instance: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance },
+                    } invocation
+                    && OwnershipFacts.IsConsuming(invocation.TargetMethod):
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The nodes of a method's body, without the bodies of its lambdas and local functions.</summary>
+    private static IEnumerable<SyntaxNode> BodyNodes(MethodDeclarationSyntax node)
+        => ((SyntaxNode?)node.Body ?? node.ExpressionBody)?.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)) ?? [];
+
+    /// <summary>
+    /// Rule 10: a <c>[ConsumesThis]</c> method's body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the
+    /// receiver drops when the method returns, the way Patina wants <c>this</c> discharged (released on every path).
+    /// Fields the body took are empty by then.
+    /// </summary>
+    private MethodDeclarationSyntax LowerConsumingMethod(MethodDeclarationSyntax node, MethodDeclarationSyntax visited, IMethodSymbol symbol)
+    {
+        var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, ["this.Dispose();"], symbol, []);
         return body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+
+    /// <summary>
+    /// Whether to emit <c>[ReturnsThis]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.keen</c>
+    /// class whose every <c>return</c> (or expression body) is <c>this</c>, returning the class, a base class or an
+    /// interface of it. Not when the method already says so, or is <c>[ConsumesThis]</c> (PAT031). A struct's
+    /// <c>return this</c> is a copy, not the receiver, so structs are left alone.
+    /// </summary>
+    private bool InfersReturnsThis(MethodDeclarationSyntax node, IMethodSymbol symbol)
+    {
+        if (symbol.IsStatic || symbol.IsAbstract || symbol.ReturnsVoid || symbol.IsAsync || symbol.ReturnsByRef || symbol.ReturnsByRefReadonly
+            || symbol.MethodKind is not (MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation)
+            || symbol.ContainingType is not { TypeKind: TypeKind.Class } type
+            || !ReturnsReceiverType(type, symbol.ReturnType)
+            || OwnershipFacts.DeclaresReturnsThis(symbol)
+            || OwnershipFacts.IsConsuming(symbol))
+        {
+            return false;
+        }
+
+        if (node.ExpressionBody is { } arrow)
+        {
+            return OwnershipFacts.Strip(arrow.Expression) is ThisExpressionSyntax;
+        }
+
+        var returns = BodyNodes(node).OfType<ReturnStatementSyntax>().ToList();
+        return returns.Count > 0 && returns.All(r => r.Expression is { } value && OwnershipFacts.Strip(value) is ThisExpressionSyntax);
+    }
+
+    /// <summary>Whether <paramref name="returned"/> is <paramref name="type"/>, one of its base classes, or one of its interfaces.</summary>
+    private static bool ReturnsReceiverType(INamedTypeSymbol type, ITypeSymbol returned)
+    {
+        for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, returned))
+            {
+                return true;
+            }
+        }
+
+        return type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, returned));
     }
 }

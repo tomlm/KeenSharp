@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using KeenSharp.Compiler.Tests.Infrastructure;
 
 namespace KeenSharp.Compiler.Tests;
@@ -199,7 +200,7 @@ public class LoweredShapeTests
                 return copy;
             }
 
-            public Screen Done(move this) => this;
+            public Screen Done() => this;
         }
         """;
 
@@ -224,8 +225,8 @@ public class LoweredShapeTests
     [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, new global::KeenSharp.OwnedArray<byte>(this.bytes.New(n)));")]
     // Rule 4 for ref-returning calls and elements, and take of a ref-returning call.
     [InlineData("global::KeenSharp.Drop.Replace(ref At(0), global::Patina.Own.Take(ref At(1)));")]
-    // Rule 10: a consuming method that returns 'this' keeps its receiver.
-    [InlineData("public Screen Done() => this;")]
+    // Rule 10: a method that returns 'this' is [ReturnsThis].
+    [InlineData("[global::Patina.ReturnsThis] public Screen Done() => this;")]
     public void Phase2_Lowered_Code_Contains(string fragment)
         => Assert.Contains(fragment, Lowered2);
 
@@ -271,16 +272,179 @@ public class LoweredShapeTests
     public void A_Consuming_Method_Drops_Its_Receiver_In_A_Finally()
     {
         var lowered = Keen.LowerText("""
+            using Patina;
+
             public class B
             {
-                public int Build(move this) => 1;
+                [ConsumesThis] public int Build() => 1;
             }
             """);
-        Assert.Contains("public int Build()", lowered);
+        Assert.Contains("[ConsumesThis] public int Build()", lowered);
         Assert.Contains("return 1;", lowered);
         Assert.Contains("this.Dispose();", lowered);
-        Assert.DoesNotContain("__keenThis", lowered);
+        Assert.DoesNotContain("ReturnsThis", lowered);
     }
+
+    [Fact]
+    public void A_Consuming_Method_That_Moves_This_Gets_No_Drop()
+    {
+        var lowered = Keen.LowerText("""
+            public class B
+            {
+                [Patina.ConsumesThis] public B Self() => this;
+                [Patina.ConsumesThis] public int Finish() { return Done(); }
+                [Patina.ConsumesThis] public int Done() => 1;
+            }
+            """);
+        Assert.Contains("[Patina.ConsumesThis] public B Self() => this;", lowered);
+        Assert.Contains("[Patina.ConsumesThis] public int Finish() { return Done(); }", lowered);
+        Assert.Single(lowered.Split("this.Dispose();")[1..]);   // Done's own drop only
+        Assert.DoesNotContain("ReturnsThis", lowered);           // never with [ConsumesThis] (PAT031)
+    }
+
+    [Fact]
+    public void A_Consuming_Call_On_An_Owned_Local_Moves_It_With_A_Clearing_Move()
+    {
+        var lowered = Keen.LowerText("""
+            public class B
+            {
+                [Patina.ConsumesThis] public int Build() => 1;
+            }
+
+            public static class S
+            {
+                public static int M(in B borrowed)
+                {
+                    var b = new B();
+                    var c = new B();
+                    return b.Build() + (move c).Build() + new B().Build() + borrowed.Build();
+                }
+            }
+            """);
+        Assert.Contains(
+            "return global::Patina.Own.Move(ref b).Build() + (global::Patina.Own.Move(ref c)).Build() + new B().Build() + borrowed.Build();",
+            lowered);
+    }
+
+    private const string ReturnsThisTypes = """
+        using System;
+        using Patina;
+
+        public interface IStep
+        {
+            [ReturnsThis] IStep Step();
+        }
+
+        public abstract class Base
+        {
+            public abstract Base Abstract();
+        }
+
+        public class B : Base, IStep
+        {
+            private int _n;
+
+            public B Arrow() => this;
+
+            /// <summary>Every return is 'this'; throwing is fine.</summary>
+            public B Block(int n)
+            {
+                if (n < 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(n));
+                }
+
+                _n = n;
+                if (n == 0)
+                {
+                    return (this);
+                }
+
+                Func<int> other = () => { return _n; };   // a lambda's return doesn't count
+                return this;
+            }
+
+            public IStep Step() => this;
+
+            public object AsObject() => this;
+
+            public override Base Abstract() => this;
+
+            [ReturnsThis] public B Written() => this;
+
+            [Patina.ReturnsThis] public B WrittenQualified() { return this; }
+
+            public B Other() => new B();
+
+            public B Sometimes(bool b)
+            {
+                if (b)
+                {
+                    return this;
+                }
+
+                return new B();
+            }
+
+            public int Count() => _n;
+
+            public static B Make() => new B();
+
+            public string Name => "b";
+
+            public void Nothing() { }
+        }
+
+        public struct S
+        {
+            public S Copy() => this;
+        }
+        """;
+
+    private static readonly string ReturnsThisLowered = Keen.LowerText(ReturnsThisTypes);
+
+    /// <summary>A non-abstract instance method of a .keen class whose every return is 'this' gets [ReturnsThis].</summary>
+    [Theory]
+    [InlineData("[global::Patina.ReturnsThis] public B Arrow() => this;")]
+    [InlineData("    /// <summary>Every return is 'this'; throwing is fine.</summary>\n    [global::Patina.ReturnsThis] public B Block(int n)")]
+    [InlineData("[global::Patina.ReturnsThis] public IStep Step() => this;")]
+    [InlineData("[global::Patina.ReturnsThis] public object AsObject() => this;")]
+    [InlineData("[global::Patina.ReturnsThis] public override Base Abstract() => this;")]
+    public void ReturnsThis_Is_Inferred(string fragment)
+        => Assert.Contains(fragment, ReturnsThisLowered.Replace("\r\n", "\n"));
+
+    /// <summary>Not on a method that returns something else on some path, an abstract or interface method, or a struct's copy.</summary>
+    [Theory]
+    [InlineData("public B Other() => new B();")]
+    [InlineData("public B Sometimes(bool b)")]
+    [InlineData("public int Count() => _n;")]
+    [InlineData("public static B Make() => new B();")]
+    [InlineData("public string Name => \"b\";")]
+    [InlineData("public void Nothing() { }")]
+    [InlineData("public abstract Base Abstract();")]
+    [InlineData("[ReturnsThis] IStep Step();")]
+    [InlineData("public S Copy() => this;")]
+    public void ReturnsThis_Is_Not_Inferred(string declaration)
+    {
+        var lines = ReturnsThisLowered.Replace("\r\n", "\n").Split('\n');
+        var line = Assert.Single(lines, l => l.Contains(declaration, StringComparison.Ordinal));
+        Assert.Equal(declaration, line.Trim());
+    }
+
+    /// <summary>Where the user wrote [ReturnsThis] (either spelling), the compiler doesn't add a second one.</summary>
+    [Theory]
+    [InlineData("[ReturnsThis] public B Written() => this;")]
+    [InlineData("[Patina.ReturnsThis] public B WrittenQualified() { return this; }")]
+    public void ReturnsThis_Already_Written_Is_Not_Repeated(string declaration)
+    {
+        var lines = ReturnsThisLowered.Replace("\r\n", "\n").Split('\n');
+        var line = Assert.Single(lines, l => l.Contains(declaration, StringComparison.Ordinal));
+        Assert.Equal(declaration, line.Trim());
+    }
+
+    [Fact]
+    public async Task Inferred_ReturnsThis_Is_Quiet_Under_Patina()
+        => Assert.Empty(await Keen.PatinaAsync(Keen.Build(ReturnsThisTypes)));
 
     /// <summary>
     /// Patina 1.3's clearing move, <c>Own.Move(ref x)</c>, lets a drop after a move stay quiet: no pragma around the

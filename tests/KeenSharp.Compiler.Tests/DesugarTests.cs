@@ -51,12 +51,24 @@ public class DesugarTests
     public void New_From_An_Allocator(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
 
+    /// <summary>
+    /// <c>move this</c> as a parameter was an earlier draft's consuming method. It is KEEN001 now, naming the attribute
+    /// that replaced it, and it is removed so the rest of the file still binds.
+    /// </summary>
     [Theory]
-    [InlineData("public R Build(move this) { }", "public R Build(global::__KeenThis __keenThis = default) { }")]
-    [InlineData("public B Url(move this, string u) => this;", "public B Url(string u, global::__KeenThis __keenThis = default) => this;")]
-    [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>(global::__KeenThis __keenThis = default) where T : new() { }")]
-    public void Consuming_Methods(string keen, string expected)
-        => Assert.Equal(expected, Desugar(keen));
+    [InlineData("public R Build(move this) { }", "public R Build() { }", "write '[ConsumesThis] public R Build()'")]
+    [InlineData("public B Url(move this, string u) => this;", "public B Url(string u) => this;", "write '[ConsumesThis] public R Url(...)'")]
+    [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>() where T : new() { }", "write '[ConsumesThis] public R Open()'")]
+    public void Move_This_Parameters_Are_KEEN001_Pointing_At_ConsumesThis(string keen, string expected, string message)
+    {
+        var result = Desugarer.Desugar(keen, "Test.keen");
+        Assert.Equal(expected, result.Text);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("KEEN001", diagnostic.Id);
+        Assert.StartsWith("'move this' was replaced by the [ConsumesThis] attribute: ", diagnostic.GetMessage());
+        Assert.Contains(message, diagnostic.GetMessage());
+        Assert.Equal(keen.IndexOf("move this"), diagnostic.Location.GetLineSpan().StartLinePosition.Character);
+    }
 
     [Theory]
     [InlineData("""var s = "move x and take this.f";""")]
@@ -122,10 +134,10 @@ public class DesugarTests
 
     [Theory]
     [InlineData("Send(move new Frame());", "move new", "A temporary")]
-    [InlineData("var x = take this;", "take this", "first parameter of a method")]
-    [InlineData("Send(move this);", "move this", "consuming method")]
+    [InlineData("var x = take this;", "take this", "[ConsumesThis]")]
+    [InlineData("Send(move this);", "move this", "[ConsumesThis]")]
     [InlineData("class C { using new; }", "using", "An allocator declaration")]
-    [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "'params'")]
+    [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "write '[ConsumesThis] public R M(...)'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
     {
         var result = Desugarer.Desugar(keen, "Test.keen");
