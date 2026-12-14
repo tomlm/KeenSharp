@@ -586,6 +586,8 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             return visited;
         }
 
+        visited = visited.WithParameterList(AddRegionFacts(node.ParameterList, visited.ParameterList));
+
         if (OwnershipFacts.IsConsuming(symbol) && _facts.IsKeenOwnedType(symbol.ContainingType) && !MovesThis(node))
         {
             visited = LowerConsumingMethod(node, visited, symbol);
@@ -607,6 +609,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     {
         var owned = RegisterOwnedParameters(node.ParameterList);
         var visited = (ConstructorDeclarationSyntax)base.VisitConstructorDeclaration(node)!;
+        visited = visited.WithParameterList(AddRegionFacts(node.ParameterList, visited.ParameterList));
         if (owned.Count == 0)
         {
             return visited;
@@ -669,12 +672,56 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         return list.WithParameters(parameters);
     }
 
-    /// <summary>Puts <c>[name]</c> first on the node's line, taking over its leading trivia.</summary>
+    /// <summary>
+    /// Patina's <c>[Borrowed]</c> or <c>[StoredIn]</c> on each parameter Keen# inferred one for (arena classes and
+    /// delegates; <see cref="RegionInference"/>), so Patina checks arena objects passed to it (PAT032), and C# callers see
+    /// the same contract.
+    /// </summary>
+    private ParameterListSyntax AddRegionFacts(ParameterListSyntax original, ParameterListSyntax visited)
+    {
+        var parameters = visited.Parameters;
+        for (var i = 0; i < original.Parameters.Count && i < parameters.Count; i++)
+        {
+            if (_model.GetDeclaredSymbol(original.Parameters[i]) is not { } symbol || _facts.Regions.FactFor(symbol) is not { } fact)
+            {
+                continue;
+            }
+
+            var attribute = fact.Kind switch
+            {
+                ParameterRegion.Borrowed => "global::Patina.Borrowed",
+                ParameterRegion.StoredIn => fact.Target is null ? "global::Patina.StoredIn" : "global::Patina.StoredIn(\"" + fact.Target + "\")",
+                _ => null,
+            };
+            if (attribute is not null)
+            {
+                parameters = parameters.Replace(parameters[i], AddAttribute(parameters[i], attribute));
+            }
+        }
+
+        return visited.WithParameters(parameters);
+    }
+
+    /// <summary>
+    /// Puts <c>[name]</c> first on the node's line, taking over its leading trivia. <paramref name="name"/> may carry
+    /// arguments (<c>N.A("x")</c>) and a <c>return: </c> target.
+    /// </summary>
     private T AddAttribute<T>(T node, string name)
         where T : SyntaxNode
     {
         var first = node.GetFirstToken();
-        var attribute = AttributeList(SingletonSeparatedList(Attribute(ParseName(name))))
+        AttributeTargetSpecifierSyntax? target = null;
+        if (name.StartsWith("return: ", StringComparison.Ordinal))
+        {
+            target = AttributeTargetSpecifier(Token(SyntaxKind.ReturnKeyword)).WithTrailingTrivia(Space);
+            name = name["return: ".Length..];
+        }
+
+        var open = name.IndexOf('(');
+        var attributeSyntax = open < 0
+            ? Attribute(ParseName(name))
+            : Attribute(ParseName(name[..open]), ParseAttributeArgumentList(name[open..]));
+        var attribute = AttributeList(target, SingletonSeparatedList(attributeSyntax))
             .WithLeadingTrivia(first.LeadingTrivia)
             .WithTrailingTrivia(Space);
         var (line, column) = AnnotatedPosition(first) ?? Position(first.SpanStart);

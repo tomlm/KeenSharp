@@ -34,12 +34,16 @@ internal sealed class OwnershipFacts
     private readonly Dictionary<IMethodSymbol, Backings> _callerBackings = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, string> _notArenaClasses = new(SymbolEqualityComparer.Default);
     private bool _computingArenaClasses;
+    private RegionInference? _regions;
 
     public OwnershipFacts(IEnumerable<SyntaxTree> keenTrees, Compilation compilation)
     {
         _keenTrees = [.. keenTrees];
         _compilation = compilation;
     }
+
+    /// <summary>The inferred <c>[Borrowed]</c>/<c>[StoredIn]</c> facts of <c>.ks</c> parameters (design.md, "Arena objects and their regions").</summary>
+    public RegionInference Regions => _regions ??= new RegionInference(_keenTrees, _compilation, this);
 
     /// <summary>Whether <paramref name="symbol"/> is declared in a <c>.ks</c> file.</summary>
     public bool IsDeclaredInKeen(ISymbol symbol)

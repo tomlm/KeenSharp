@@ -200,6 +200,10 @@ internal static class Allocators
         return field is null ? null : new ObjectAllocator(ObjectAllocatorKind.Class, field.Name, field.Type);
     }
 
+    /// <summary>Whether <paramref name="type"/> is the marker <c>heap</c> in <c>new(heap)</c> desugars to: the GC heap.</summary>
+    public static bool IsHeap(ITypeSymbol? type)
+        => type is INamedTypeSymbol { Name: Desugarer.HeapAllocatorTypeName, ContainingType.Name: Desugarer.MarkerTypeName };
+
     /// <summary>Whether <paramref name="creation"/> is the object of an explicit <c>new(x) C(...)</c> (desugared to a marker call).</summary>
     public static bool IsInNewObjectIn(ExpressionSyntax creation)
         => creation.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } && OwnershipFacts.MarkerName(call) == "NewObjectIn";

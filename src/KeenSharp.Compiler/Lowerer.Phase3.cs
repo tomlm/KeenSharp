@@ -77,6 +77,18 @@ internal sealed partial class Lowerer
         var allocatorOriginal = node.ArgumentList.Arguments[0].Expression;
         var creation = (BaseObjectCreationExpressionSyntax)node.ArgumentList.Arguments[1].Expression;
         var type = _model.GetTypeInfo(creation).Type as INamedTypeSymbol;
+        if (Allocators.IsHeap(_model.GetTypeInfo(allocatorOriginal).Type))
+        {
+            // new(heap) C(args): a GC object, whatever allocator is in scope (an owned class is still dropped).
+            if (_facts.IsNativeClass(type))
+            {
+                Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
+                    $"'{type!.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so it can't come from the heap.");
+            }
+
+            return ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
+        }
+
         string? error = null;
         if (!Allocators.ServesObjects(_model.GetTypeInfo(allocatorOriginal).Type))
         {
@@ -254,8 +266,21 @@ internal sealed partial class Lowerer
     {
         visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
         var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, symbol.IsExtensionMethod, symbol);
-        return visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
+        visited = visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
+
+        // Its result comes from the caller's arena, and lives as long as it (Patina checks the caller, PAT032).
+        return symbol.ReturnsVoid ? visited : AddAttribute(visited, RegionOfAllocator);
     }
+
+    /// <summary><c>[return: RegionOf("__keenAlloc")]</c>: the result lives in the region of the hidden allocator parameter.</summary>
+    private const string RegionOfAllocator = "return: global::Patina.RegionOf(\"" + Allocators.HiddenParameter + "\")";
+
+    /// <summary>
+    /// A constructor's parameter list for <c>__KeenNew</c>: a parameter the constructor keeps in the new object
+    /// (<c>[StoredIn]</c>) is kept in an object from the allocator's region.
+    /// </summary>
+    private static string NewParameter(string parameter)
+        => parameter.Replace("[global::Patina.StoredIn]", "[global::Patina.StoredIn(\"" + Allocators.HiddenParameter + "\")]", System.StringComparison.Ordinal);
 
     private LocalFunctionStatementSyntax LowerUsesAllocatorFunction(LocalFunctionStatementSyntax node, LocalFunctionStatementSyntax visited, IMethodSymbol symbol)
     {
@@ -348,6 +373,7 @@ internal sealed partial class Lowerer
         }
 
         visited = AddBaseType(node, visited, "global::KeenSharp.IArenaObject<" + full + ">");
+        visited = AddAttribute(visited, "global::Patina.ArenaObject");
         return visited.WithMembers(visited.Members.AddRange(members.Select(m => MapTo(m, line, column))));
     }
 
@@ -426,8 +452,9 @@ internal sealed partial class Lowerer
             nl +
             indent + "/// <summary><c>new " + type.Name + "(...)</c> from an allocator (written by the Keen# compiler): an object from <paramref name=\"" + Allocators.HiddenParameter + "\"/>, then the constructor body.</summary>" + nl +
             indent + "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]" + nl +
+            indent + "[" + RegionOfAllocator + "]" + nl +
             indent + access + " static " + unsafeModifier + full + " " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
-                + string.Concat(parameters.Select(p => ", " + p)) + ")" + nl +
+                + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
             indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.ObjectAllocatorInterface + nl +
             indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()." + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
     }

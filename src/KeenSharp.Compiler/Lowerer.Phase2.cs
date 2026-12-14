@@ -172,6 +172,12 @@ internal sealed partial class Lowerer
             return base.VisitInvocationExpression(node)!;
         }
 
+        if (Allocators.IsHeap(_model.GetTypeInfo(allocatorOriginal).Type))
+        {
+            // new(heap) T[n]: a GC array, whatever pool is in scope.
+            return LowerArrayCreation(creation, null, null, node, heap: true);
+        }
+
         var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
         return LowerArrayCreation(creation, allocator, allocatorOriginal, node);
     }
@@ -182,7 +188,7 @@ internal sealed partial class Lowerer
     /// node the result replaces (the creation, or the <c>new(x)</c> marker call).
     /// </summary>
     private ExpressionSyntax LowerArrayCreation(
-        ArrayCreationExpressionSyntax node, ExpressionSyntax? explicitAllocator, ExpressionSyntax? explicitOriginal, ExpressionSyntax? mapNode = null)
+        ArrayCreationExpressionSyntax node, ExpressionSyntax? explicitAllocator, ExpressionSyntax? explicitOriginal, ExpressionSyntax? mapNode = null, bool heap = false)
     {
         mapNode ??= node;
         var arrayType = (IArrayTypeSymbol?)_model.GetTypeInfo(node).Type;
@@ -202,7 +208,7 @@ internal sealed partial class Lowerer
             Report(KeenDiagnostics.KEEN001_Syntax, mapNode,
                 $"'{explicitOriginal}' doesn't serve '{element.ToDisplayString()}[]': a Pool<{element.ToDisplayString()}> does.");
         }
-        else if (explicitAllocator is null && element is not null)
+        else if (explicitAllocator is null && element is not null && !heap)
         {
             allocator = ResolveAllocator(node, element);
         }

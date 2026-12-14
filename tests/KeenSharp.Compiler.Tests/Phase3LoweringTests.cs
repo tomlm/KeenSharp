@@ -257,7 +257,8 @@ public class Phase3LoweringTests
             {
                 using new Arena();
 
-                public Node Make(int value) => new Node(value);
+                // An object from the class's arena lives as long as the factory: it can't be returned (PAT032).
+                public int Make(int value) => new Node(value).Value;
             }
 
             public static class T
@@ -270,7 +271,7 @@ public class Phase3LoweringTests
                     using Arena scratch = new();
                     var named = new Node(3);
                     var explicitly = new(scratch) Node(4);
-                    return $"{fromClass.Value} {heap.Value} {named.Value} {explicitly.Value}";
+                    return $"{fromClass} {heap.Value} {named.Value} {explicitly.Value}";
                 }
             }
             """);

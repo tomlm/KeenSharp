@@ -87,9 +87,12 @@ internal sealed partial class Lowerer
 
         var structKeyword = Token(keyword.LeadingTrivia, SyntaxKind.StructKeyword, keyword.TrailingTrivia)
             .WithAdditionalAnnotations(keyword.GetAnnotations(LineAnnotationKind));
-        return StructDeclaration(
+        var lowered = StructDeclaration(
             visited.AttributeLists, TokenList(modifiers), structKeyword, visited.Identifier, visited.TypeParameterList, visited.ParameterList,
             visited.BaseList, visited.ConstraintClauses, visited.OpenBraceToken, List(members), visited.CloseBraceToken, visited.SemicolonToken);
+
+        // Its values (C* handles) live in the region of the NativeArena they came from (Patina, PAT032).
+        return AddAttribute(lowered, "global::Patina.ArenaObject");
     }
 
     /// <summary>
@@ -150,8 +153,9 @@ internal sealed partial class Lowerer
             nl +
             indent + "/// <summary><c>new " + type.Name + "(...)</c> from a native allocator (written by the Keen# compiler): a zeroed block from <paramref name=\"" + Allocators.HiddenParameter + "\"/>, then the constructor body.</summary>" + nl +
             indent + "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]" + nl +
+            indent + "[" + RegionOfAllocator + "]" + nl +
             indent + access + " static " + full + "* " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
-                + string.Concat(parameters.Select(p => ", " + p)) + ")" + nl +
+                + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
             indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.NativeAllocatorInterface + nl +
             indent + "{" + nl +
             indent + "    var __keenThis = global::KeenSharp.Native.Allocator.New<" + full + ", " + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenParameter + ");" + nl +
