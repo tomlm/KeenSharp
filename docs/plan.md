@@ -56,6 +56,29 @@ These don't block milestone 2; most become easier or unnecessary once the compil
   marker it can see at block level; today `[AllowGC]` works per member.
 - **Keywords:** `move`, `take`, `gc { }`. `my` and `scope:label` are dropped. Ownership is inferred from types.
 
+## Sample: binary-trees (Dec 2026)
+
+[benchmarks/BinaryTrees](../benchmarks/BinaryTrees/README.md) is the Benchmarks Game's binary-trees in four forms. The
+first is the target Keen# program, `binarytrees.keen`, which doesn't compile yet. The others are the published fastest
+C# program (the GC baseline), and the `.keen` file lowered by hand at `PooledGC` and at `NoGC`. Both lowerings verify
+clean. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and
+tabulates time, CPU, peak working set and GC counts. KeenSharp.Core gained `ObjectArena<T>`, a typed arena of reusable
+objects, which is the `PooledGC` lowering target for owned classes from an arena.
+
+Follow-ups:
+
+1. **Compiler features for `binarytrees.keen`**, all beyond milestone 2 (the README lists them in detail). They
+   include owned classes allocated from a scope allocator, constructors run on allocator memory, owned
+   self-referential fields, drop elision for arena values, arena hoisting out of loops, and the `NoGC`
+   class-to-struct lowering. They also need an answer to design.md's open question on a callee using its caller's
+   allocator (`uses allocator`).
+2. **Verifier: recognize `ObjectArena<T>`.** Add `KeenSharp.ObjectArena`1::*` to `recognized-pools.txt`, so a `NoGC`
+   assembly calling it fails with KS006 the way `Arena` does. It was left out to keep this branch out of
+   `src/KeenSharp.Verifier` while the compiler work changes it. Today a `NoGC` caller isn't flagged: the growth
+   allocations sit behind `[AllowGC]` inside KeenSharp.Core (follow-up 4 above).
+3. **Record the n = 21 measurements** in spike-results.md, or a results page of their own, once they are run on a
+   quiet machine.
+
 ## Decisions
 
 1. **How the workload uses the allocators:** variants that keep the baseline's line-object shape with each line
