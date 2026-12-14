@@ -38,13 +38,12 @@ jobs:
     - name: Restore dependencies
       run: dotnet restore KeenSharp.slnx
 
-    # Building the spike and benchmark projects runs Patina in strict mode (errors fail the build) and the opt-in
-    # allocation check of their [assembly: AllocationFree] code (KS001-KS005, reported as build warnings).
+    # Building CellBuffer.NoGC runs Patina in strict mode and the IL verifier; either failing fails the build.
     - name: Build
       run: dotnet build --no-restore KeenSharp.slnx
 
     - name: Test
       run: dotnet test --no-build --verbosity normal KeenSharp.slnx
 
-    - name: Allocation check on the CellBuffer.NoGC spike (explicit)
-      run: dotnet src/KeenSharp.Analyzers.Allocations.Cli/bin/Debug/net10.0/keensharp-allocations.dll spike/CellBuffer.NoGC/bin/Debug/net10.0/CellBuffer.NoGC.dll --ref spike/CellBuffer.NoGC/bin/Debug/net10.0
+    - name: Verifier on the NoGC spike (explicit)
+      run: dotnet src/KeenSharp.Verifier.Cli/bin/Debug/net10.0/keensharp-verify.dll spike/CellBuffer.NoGC/bin/Debug/net10.0/CellBuffer.NoGC.dll --ref spike/CellBuffer.NoGC/bin/Debug/net10.0
