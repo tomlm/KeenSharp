@@ -1,8 +1,8 @@
-using KeenSharp.Verifier.Tests.Infrastructure;
-using static KeenSharp.Verifier.Tests.Infrastructure.Compiler;
-using static KeenSharp.Verifier.Tests.Infrastructure.ResultAssert;
+using KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
+using static KeenSharp.Analyzers.Allocations.Tests.Infrastructure.Compiler;
+using static KeenSharp.Analyzers.Allocations.Tests.Infrastructure.ResultAssert;
 
-namespace KeenSharp.Verifier.Tests;
+namespace KeenSharp.Analyzers.Allocations.Tests;
 
 /// <summary>The two verification levels, read from the assembly's attribute.</summary>
 public class LevelTests

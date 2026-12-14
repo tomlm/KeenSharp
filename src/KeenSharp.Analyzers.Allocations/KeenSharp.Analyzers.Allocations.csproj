@@ -10,12 +10,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="allocating-members.txt" LogicalName="KeenSharp.Verifier.allocating-members.txt" />
-    <EmbeddedResource Include="recognized-pools.txt" LogicalName="KeenSharp.Verifier.recognized-pools.txt" />
+    <EmbeddedResource Include="allocating-members.txt" LogicalName="KeenSharp.Analyzers.Allocations.allocating-members.txt" />
+    <EmbeddedResource Include="recognized-pools.txt" LogicalName="KeenSharp.Analyzers.Allocations.recognized-pools.txt" />
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="KeenSharp.Verifier.Tests" />
+    <InternalsVisibleTo Include="KeenSharp.Analyzers.Allocations.Tests" />
   </ItemGroup>
 
 </Project>

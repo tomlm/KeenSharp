@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Mono.Cecil;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>The BCL members KS004 rejects, read from the embedded <c>allocating-members.txt</c>.</summary>
 internal sealed class AllocatingMembers

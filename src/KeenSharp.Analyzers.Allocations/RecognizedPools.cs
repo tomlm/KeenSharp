@@ -1,7 +1,7 @@
 using System;
 using Mono.Cecil;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
 /// The managed pools the verifier recognizes, read from the embedded <c>recognized-pools.txt</c>: calls into them are

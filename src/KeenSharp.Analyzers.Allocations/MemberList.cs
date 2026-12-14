@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
 /// A list of members read from an embedded text file: one <c>Type::Member</c> entry per line, <c>Type::*</c> for every
@@ -54,10 +54,10 @@ internal sealed class MemberList
         return result;
     }
 
-    /// <summary>Reads the embedded resource <c>KeenSharp.Verifier.<paramref name="fileName"/></c>.</summary>
+    /// <summary>Reads the embedded resource <c>KeenSharp.Analyzers.Allocations.<paramref name="fileName"/></c>.</summary>
     public static MemberList Load(string fileName)
     {
-        using var stream = typeof(MemberList).Assembly.GetManifestResourceStream("KeenSharp.Verifier." + fileName)
+        using var stream = typeof(MemberList).Assembly.GetManifestResourceStream("KeenSharp.Analyzers.Allocations." + fileName)
             ?? throw new InvalidOperationException("Missing embedded " + fileName + ".");
         using var reader = new StreamReader(stream);
         return Parse(reader);

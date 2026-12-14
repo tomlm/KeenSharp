@@ -4,7 +4,7 @@ using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
 /// Decides which method bodies <c>[AllowGC]</c> covers, and maps compiler-generated code back to the member a user

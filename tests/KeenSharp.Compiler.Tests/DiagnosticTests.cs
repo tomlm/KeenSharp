@@ -3,7 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using KeenSharp.Compiler.Tests.Infrastructure;
-using KeenSharp.Verifier;
+using KeenSharp.Analyzers.Allocations;
 
 namespace KeenSharp.Compiler.Tests;
 

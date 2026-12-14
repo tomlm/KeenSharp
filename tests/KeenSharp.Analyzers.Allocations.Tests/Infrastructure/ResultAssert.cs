@@ -1,6 +1,6 @@
 using System.Linq;
 
-namespace KeenSharp.Verifier.Tests.Infrastructure;
+namespace KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
 
 internal static class ResultAssert
 {

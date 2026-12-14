@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>How a rule's violations are reported.</summary>
 public enum Severity

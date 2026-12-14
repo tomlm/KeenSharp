@@ -2,19 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using KeenSharp.Verifier;
+using KeenSharp.Analyzers.Allocations;
 
-namespace KeenSharp.Verifier.Cli;
+namespace KeenSharp.Analyzers.Allocations.Cli;
 
 /// <summary>
-/// keensharp-verify: checks a compiled assembly against its declared allocation level ([assembly: PooledGC] or
+/// keensharp-allocations: checks a compiled assembly against its declared allocation level ([assembly: PooledGC] or
 /// [assembly: NoGC]) and prints violations in MSBuild format.
 /// Exit codes: 0 clean (or nothing to check), 1 errors found, 2 bad usage or an unreadable assembly.
 /// </summary>
 internal static class Program
 {
     private const string Usage = """
-        Usage: keensharp-verify <assembly> [options]
+        Usage: keensharp-allocations <assembly> [options]
 
         Checks an assembly against the allocation level it declares:
           [assembly: PooledGC]  no new GC allocations in steady state; recognized managed pools are allowed.
@@ -56,7 +56,7 @@ internal static class Program
                 case "--level" when i + 1 < args.Length:
                     if (!Enum.TryParse<VerificationLevel>(args[++i], ignoreCase: true, out var level) || level == VerificationLevel.None)
                     {
-                        Console.Error.WriteLine("keensharp-verify: unknown level '" + args[i] + "'; use PooledGC or NoGC.");
+                        Console.Error.WriteLine("keensharp-allocations: unknown level '" + args[i] + "'; use PooledGC or NoGC.");
                         return 2;
                     }
 
@@ -71,7 +71,7 @@ internal static class Program
                 default:
                     if (args[i].StartsWith('-') || assemblyPath is not null)
                     {
-                        Console.Error.WriteLine("keensharp-verify: unexpected argument '" + args[i] + "'.");
+                        Console.Error.WriteLine("keensharp-allocations: unexpected argument '" + args[i] + "'.");
                         Console.Error.WriteLine(Usage);
                         return 2;
                     }
@@ -108,7 +108,7 @@ internal static class Program
 
             if (!quiet && !result.HasErrors)
             {
-                Console.WriteLine($"keensharp-verify: {name} declares no level ([assembly: PooledGC] or [assembly: NoGC]); nothing to check.");
+                Console.WriteLine($"keensharp-allocations: {name} declares no level ([assembly: PooledGC] or [assembly: NoGC]); nothing to check.");
             }
 
             return result.HasErrors ? 1 : 0;
@@ -124,7 +124,7 @@ internal static class Program
             var errors = result.Violations.Count(v => v.Rule.Severity == Severity.Error);
             var warnings = result.Violations.Count - errors;
             Console.WriteLine(
-                $"keensharp-verify: {name} [{LevelText(result)}]: {result.MethodsChecked} methods checked, {errors} error(s), {warnings} warning(s), {result.AllowGCSites.Count} [AllowGC] site(s).");
+                $"keensharp-allocations: {name} [{LevelText(result)}]: {result.MethodsChecked} methods checked, {errors} error(s), {warnings} warning(s), {result.AllowGCSites.Count} [AllowGC] site(s).");
             foreach (var site in result.AllowGCSites)
             {
                 Console.WriteLine("  [AllowGC] " + site);

@@ -113,7 +113,7 @@ public class EndToEndTests
         File.WriteAllText(keen, App);
         var (exit, output) = Run("dotnet", directory, "build", project, "-nologo", "-nodeReuse:false", "-v:n", $"-p:Configuration={Configuration}");
         Assert.True(exit == 0, output);
-        Assert.Contains("keensharp-verify: E2E.dll [PooledGC]", output);
+        Assert.Contains("keensharp-allocations: E2E.dll [PooledGC]", output);
         var dll = Path.Combine(directory, "bin", Configuration, "net10.0", "E2E.dll");
         var (runExit, runOutput) = Run("dotnet", directory, dll);
         Assert.True(runExit == 0, runOutput);

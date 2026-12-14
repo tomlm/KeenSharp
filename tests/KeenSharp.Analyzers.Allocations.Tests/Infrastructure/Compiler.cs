@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
 
-namespace KeenSharp.Verifier.Tests.Infrastructure;
+namespace KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
 
 /// <summary>Compiles test source in memory (Release, portable PDB) and runs the verifier on the result.</summary>
 internal static class Compiler

@@ -20,7 +20,7 @@
     verifier fails the build (KS000) if the two disagree.
   -->
   <PropertyGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
-    <KeenSharpVerifierPath>$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\bin\$(Configuration)\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
+    <KeenSharpVerifierPath>$(MSBuildThisFileDirectory)src\KeenSharp.Analyzers.Allocations.Cli\bin\$(Configuration)\net10.0\keensharp-allocations.dll</KeenSharpVerifierPath>
     <KeenSharpCompilerPath>$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\bin\$(Configuration)\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
 
@@ -39,7 +39,7 @@
   <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
     <PackageReference Include="Patina.NET" PrivateAssets="all" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
-    <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\KeenSharp.Verifier.Cli.csproj"
+    <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Analyzers.Allocations.Cli\KeenSharp.Analyzers.Allocations.Cli.csproj"
                       ReferenceOutputAssembly="false"
                       SkipGetTargetFrameworkProperties="true"
                       SetConfiguration="Configuration=$(Configuration)" />

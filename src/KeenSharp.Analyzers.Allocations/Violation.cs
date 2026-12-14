@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace KeenSharp.Verifier;
+namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>One allocation the verifier found.</summary>
 /// <param name="Rule">The rule it breaks.</param>
