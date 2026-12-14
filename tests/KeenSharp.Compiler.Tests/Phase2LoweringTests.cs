@@ -354,17 +354,24 @@ public class Phase2LoweringTests
             """));
 
     // -----------------------------------------------------------------------------------------------------------------
-    // Consuming methods (rule 10)
+    // Consuming methods (rule 10): [ConsumesThis]
     // -----------------------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// A <c>[ConsumesThis]</c> method drops its receiver when it returns, once: the call moves the local with a clearing
+    /// move, so its own drop at the end of the block finds it empty. <c>(move c).Build()</c> still works.
+    /// </summary>
     [Fact]
     public async Task A_Consuming_Method_Drops_Its_Receiver()
-        => Assert.Equal("build a,drop a,after", await RunAsync("""
+        => Assert.Equal("build a,drop a,build c,drop c,after", await RunAsync("""
             public class Builder
             {
-                private Res _part = new Res("a");
+                private Res _part;
 
-                public string Build(move this)
+                public Builder(string name) => _part = new Res(name);
+
+                [Patina.ConsumesThis]
+                public string Build()
                 {
                     Log.Add("build " + _part.Name);
                     return _part.Name;
@@ -376,8 +383,44 @@ public class Phase2LoweringTests
                 public static string Run()
                 {
                     {
-                        var b = new Builder();
-                        (move b).Build();
+                        var b = new Builder("a");
+                        b.Build();
+                    }
+                    {
+                        var c = new Builder("c");
+                        (move c).Build();
+                    }
+                    Log.Add("after");
+                    return Log.Flush();
+                }
+            }
+            """));
+
+    /// <summary>An owned struct's <c>[ConsumesThis]</c> method drops the receiver too; the caller's copy is left empty.</summary>
+    [Fact]
+    public async Task A_Consuming_Method_On_An_Owned_Struct()
+        => Assert.Equal("complete h,drop h,after", await RunAsync("""
+            public struct Handle
+            {
+                public Res Part;
+
+                public Handle(string name) => Part = new Res(name);
+
+                [Patina.ConsumesThis]
+                public string Complete()
+                {
+                    Log.Add("complete " + Part.Name);
+                    return Part.Name;
+                }
+            }
+
+            public static class T
+            {
+                public static string Run()
+                {
+                    {
+                        var h = new Handle("h");
+                        h.Complete();
                     }
                     Log.Add("after");
                     return Log.Flush();
@@ -387,7 +430,7 @@ public class Phase2LoweringTests
 
     [Fact]
     public async Task A_Consuming_Method_That_Takes_Its_Fields_Hands_Them_On()
-        => Assert.Equal("built x,drop x", await RunAsync("""
+        => Assert.Equal("built x,drop x,built y,drop y", await RunAsync("""
             public class Request
             {
                 private Res _body;
@@ -399,13 +442,13 @@ public class Phase2LoweringTests
             {
                 private Res? _body;
 
-                public RequestBuilder Body(move this, string name)
+                public RequestBuilder Body(string name)
                 {
                     _body = new Res(name);
                     return this;
                 }
 
-                public Request Build(move this) => new Request(take _body!);
+                [Patina.ConsumesThis] public Request Build() => new Request(take _body!);
             }
 
             public static class T
@@ -414,6 +457,12 @@ public class Phase2LoweringTests
                 {
                     {
                         var request = new RequestBuilder().Body("x").Build();
+                        Log.Add("built " + request.Name);
+                    }
+                    {
+                        var b = new RequestBuilder();
+                        b.Body("y");                // a borrow of 'b' ([ReturnsThis], inferred)
+                        var request = b.Build();
                         Log.Add("built " + request.Name);
                     }
                     return Log.Flush();

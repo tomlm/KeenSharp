@@ -46,7 +46,7 @@ Everything else in a `.keen` file is C# and passes through unchanged.
 | `using new Pool<T>(...);` | An unnamed allocator. In a class body it belongs to each instance; in a block, to the rest of the block. It routes `new` for the types it serves. |
 | `using Pool<T> name = new(...);` | The same, named, so code can talk to the allocator. |
 | `new T[n]`, `new(x) T[n]` | Allocates from the nearest allocator that serves `T[]`, or from `x`. |
-| `M(move this)` in a declaration | A consuming method: the receiver is dropped when the method returns, unless the method moved its fields out. |
+| `[ConsumesThis] R M()` (Patina's attribute) | A consuming method: calling it moves the receiver, and the receiver is dropped when the method returns, unless the method moved it. A method that returns `this` on every path is a fluent step: the compiler marks it `[ReturnsThis]`. (An earlier draft wrote `M(move this)`; see design.md, "Consuming methods".) |
 
 ## Lowering rules
 
@@ -78,9 +78,16 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
    - **Library change:** `Pool<T>.New(int length)` returns a lease of `length <= SlotLength` elements.
 9. *(Removed Dec 14, 2026.)* `gc { ... }` lowered to `Gc.Begin()`/`Gc.End()` markers that the allocation verifier
    exempted. It left the language with allocation verification ([plan.md](plan.md), decision 7).
-10. **Consuming methods** (`move this`): the method body is wrapped in `try { ... } finally { this.Dispose(); }`. Fields
-    the body moved out with `take` are already empty. A call site's receiver must be `move x` (lowered by rule 1) or a
-    temporary.
+10. **Consuming methods** (`[ConsumesThis]`): the method body is wrapped in `try { ... } finally { this.Dispose(); }`, so
+    the receiver is released on every path, which is how Patina wants `this` discharged in a `[ConsumesThis]` method.
+    Fields the body moved out with `take` are already empty. A body that moves `this` itself (returns it, passes it to an
+    owning parameter, or calls another `[ConsumesThis]` method on it) gets no drop, and Patina checks the other paths
+    (PAT001). The call site needs no `move`: `b.Build()` on an owned local or parameter lowers to
+    `global::Patina.Own.Move(ref b).Build()`, so `b` is moved for Patina (a later use is PAT002) and empty at run time
+    (its own drop does nothing). A borrowed receiver (`in`, `ref`, a field) is Patina's PAT028. A non-abstract instance
+    method of a `.keen` class whose every `return` (or expression body) is `this` gets `[global::Patina.ReturnsThis]`,
+    unless it has it already or is `[ConsumesThis]`, so the attribute reaches metadata; user code writes `[ReturnsThis]`
+    only on abstract and interface methods.
 
 ## Keen# diagnostics (initial set)
 
@@ -89,7 +96,7 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
 | KEEN001 | Syntax error in a Keen# form (for example `move` on an expression that isn't a variable or field) |
 | KEEN002 | `take` on something other than a field |
 | KEEN003 | Retired (Dec 14, 2026). It reported `new T[n]` with no allocator in a `NoGC` assembly; the levels are gone |
-| KEEN004 | A consuming method called on a receiver that is neither `move x` nor a temporary |
+| KEEN004 | Retired (Patina 1.3.0). It required `move` on the receiver of a consuming method; with `[ConsumesThis]` the call site needs none. The ID is not reused |
 | KEEN005 | Two unnamed allocators serving the same type in one scope (design.md, "Named and unnamed allocators") |
 | KEEN006 | An owned local or parameter handed to a new owner without `move`: an argument to an owning parameter, or a value stored in an owned field (added in phase 1, see [Patina interplay](#patina-interplay)) |
 | KEEN007 | `move` into a parameter that only borrows: nothing would own the value (added in phase 1) |
@@ -171,7 +178,7 @@ Phase 1 is in `src/KeenSharp.Compiler`, `src/KeenSharp.Compiler.Cli`, `src/KeenS
 
 | Rule | `.keen` | Lowered |
 | --- | --- | --- |
-| 1 | `Keep(move a);` | `Keep(global::Patina.Own.Move(ref a));` (the file's own `Own`, below) |
+| 1 | `Keep(move a);` | `Keep(global::Patina.Own.Move(ref a));` (Patina's clearing move, below) |
 | 1 | `var b = take this.f;` (or `move this.f`) | `var b = global::Patina.Own.Take(ref this.f);` |
 | 2 | `return r;` (owned local or parameter) | `return global::Patina.Own.Take(ref r);` |
 | 3 | `var a = new Res(); ...` | `var a = new Res(); try { ... } finally { a?.Dispose(); }` (struct: `a.Dispose();`) |
@@ -216,7 +223,8 @@ shows the value going out of scope; the compiler-written `Dispose` maps to the c
 ### Patina interplay
 
 Patina strict runs on the lowered code, so the lowering must not cause false positives, and the mistakes Keen# makes
-errors must still be reported. What phase 1 found, against Patina.NET 1.2.0:
+errors must still be reported. What phase 1 found, against Patina.NET 1.2.0 (items 1 and 2 are resolved in Patina 1.3.0;
+see the end of this section):
 
 1. **`Own.Take(ref x)` hides use after move.** Patina treats a variable after `Own.Take(ref x)` as unassigned
    (`OwnState.Unassigned`), so a later `x.Use()` is not reported at all: rule 1 as specified would lose PAT002, the
@@ -226,13 +234,10 @@ errors must still be reported. What phase 1 found, against Patina.NET 1.2.0:
 2. **A drop after a move is reported.** With `Own.Move`, the drop in the `finally` (`x?.Dispose()`, or any use of `x`,
    including `ref x`) is PAT002/PAT003: Patina has no state for "moved and cleared, so dropping it does nothing".
 
-   **Workaround:** each lowered file that moves gets a `file`-local copy of `Patina.Own` (Patina recognizes its
-   helpers by name, including user copies) with one extra overload, `Move<T>(ref T location)`, which returns the value
-   and clears the variable. Patina sees an ordinary move, so a later use is PAT002 at the `.keen` line, and at run
-   time the drop finds the variable empty. The drops sit between `#pragma warning disable/restore PAT002, PAT003`,
-   which covers only those lines: uses elsewhere are still reported. The copy shadows `Patina.Own` in that file only,
-   and implements Patina's other helpers the same way, so hand-written `Own.Take(...)` in `.keen` code still works.
-   A file-scoped namespace in such a file becomes a block namespace (on the same lines) so the copy can follow it.
+   **Workaround (until Patina 1.3.0, now removed):** each lowered file that moved got a `file`-local copy of
+   `Patina.Own` with one extra overload, `Move<T>(ref T location)`, which returned the value and cleared the variable,
+   and the drops sat between `#pragma warning disable/restore PAT002, PAT003`. A file-scoped namespace in such a file
+   became a block namespace so the copy could follow it.
 3. **An implicit transfer is silent.** Passing an owned local to an `[Owns]` parameter without `Own.Move`, or storing
    it with `Drop.Replace`, is a legal implicit move for Patina, but the lowered local still holds the value and would be
    dropped at scope end: two owners at run time. Keen# requires `move` there anyway (design.md), so the compiler
@@ -240,16 +245,26 @@ errors must still be reported. What phase 1 found, against Patina.NET 1.2.0:
    new owner (Patina counts it as an unverifiable transfer, PAT019 at Info): **KEEN007**.
 4. **Generated code is skipped** (above): the reason for `*.keen.cs`.
 
-Checked and fine: an implicit copy `var b = a;` is PAT010 at the `.keen` line, with nothing at the drop (the pragma);
-a move inside a loop of a local declared outside it is PAT012; `Own.Take(ref this.f)?.Dispose()` in the compiler-written
+Checked and fine: an implicit copy `var b = a;` is PAT010 at the `.keen` line (since Patina 1.3.0, also PAT002 at the
+drop of `a`, below); a move inside a loop of a local declared outside it is PAT012; `Own.Take(ref this.f)?.Dispose()` in the compiler-written
 `Dispose` satisfies PAT006; `Drop.Replace` builds in KeenSharp.Core under strict Patina; struct owned values
 (`Lease<T>`) in locals, parameters and fields are quiet; the samples are quiet. PatinaStrict matters: PAT010 and
 PAT003 are warnings by default.
 
-**Patina changes that would remove the workaround** (not made here): a recognized clearing move, either an
-`Own.Move(ref x)` overload in Patina.Annotations or a "taken" state after `Own.Take(ref x)` in which uses are PAT002 and
-a null-conditional release or a struct `Dispose()` is not reported. With either, rule 1 could lower to Patina's own
-helper and the pragmas could go.
+**Patina 1.3.0 removed the workaround.** It added the clearing move this section asked for: `Own.Move(ref x)` returns
+the value, resets `x` to `default`, and leaves `x` moved (a later read is PAT002, assigning it again revives it), while
+dropping what is left (`x?.Dispose()`, or `x.Dispose()` on a struct) is quiet and counts as releasing it on the paths
+where it wasn't moved. Rule 1 now lowers `move x` on a local or parameter to Patina's own
+`global::Patina.Own.Move(ref x)`. The file-local copy of `Own`, the block namespace it needed and the drop pragmas are
+gone, and the whole solution builds under strict Patina with no suppression. Two consequences:
+
+- Patina's `Own.Take(ref T? location)` writes `null` into the location, so taking a non-nullable reference field
+  (`take _value`, and the compiler-written `Dispose`) is CS8601. The lowering writes `Own.Take(ref _value!)` there; the
+  copy's `Take(ref T location)` had hidden it.
+- A drop after a move that doesn't clear is still reported, as it should be. The one shape left is an implicit copy:
+  `var a = new Res(); var b = a;` is PAT010 at the copy, and the drop of `a` at the end of its scope is PAT002, since
+  `a` still holds the value `b` now owns (it would be disposed twice). The pragma used to hide the second report; the
+  code is an error either way.
 
 ### Not handled in phase 1
 
@@ -287,8 +302,8 @@ rules), `src/KeenSharp.Core` (`OwnedArray<T>`, `OwnerArray<T>`, `Pool<T>.New(int
 | `Rebuild`: return each old lease, return the old ring, dispose the old pool, in that order | `_lines = move lines; pool = move newPool;`: each assignment drops the old value, in statement order |
 
 It is clean under the allocation check (96 methods, 0 violations, nothing exempted; the hand-written `Pooled` has 90 methods)
-under strict Patina with no pragma beyond the drop pragmas phase 1 already emits. `tests/CellBuffer.Tests` runs it as
-a fifth implementation (`Buffers.Keen`): the 18 behavior tests, the differential fuzzer against the baseline (40
+under strict Patina with no pragma (the drop pragmas phase 1 emitted are gone since Patina 1.3.0).
+`tests/CellBuffer.Tests` runs it as a fifth implementation (`Buffers.Keen`): the 18 behavior tests, the differential fuzzer against the baseline (40
 seeds × 500 operations, with the one-lease-per-line check after every step), and `KeenAllocationTests`, the
 `PooledAllocationTests` scenarios (zero GC allocations after warm-up for printing, scrolling at capacity, region
 scrolls, erases and resizes; every lease back after a drop). 65 tests, all passing.
@@ -343,8 +358,9 @@ recover most of it, and is a compiler optimization left for later.
 | 8 | `var b = new(other) long[4];` | `var b = new global::KeenSharp.OwnedArray<long>(other.New(4));` |
 | 4 | `items[i] = new Res("b");`, `LineAt(i) = default;` | `global::KeenSharp.Drop.Replace(ref items[i], new Res("b"));`, `global::KeenSharp.Drop.Replace(ref LineAt(i), default);` |
 | 1 | `lines[i] = take LineAt(j);` | `global::KeenSharp.Drop.Replace(ref lines[i], global::Patina.Own.Take(ref LineAt(j)));` |
-| 10 | `public Request Build(move this) => new Request(take _body);` | `public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
-| 10 | `public B Url(move this, string u) { _url = u; return this; }` | `var __keenKeep = false; try { ...; { __keenKeep = true; return this; } } finally { if (!__keenKeep) this.Dispose(); }` |
+| 10 | `[ConsumesThis] public Request Build() => new Request(take _body);` | `[ConsumesThis] public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
+| 10 | `var r = b.Build();` (`b` an owned local) | `var r = global::Patina.Own.Move(ref b).Build();` |
+| 10 | `public B Url(string u) { _url = u; return this; }` | `[global::Patina.ReturnsThis] public B Url(string u) { _url = u; return this; }` |
 
 `KeenSharp.Core` gained `OwnedArray<T>` (an `[Owned]` struct over a GC array or a `Pool<T>`
 lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked `ref` indexer, `Span`, `Memory`,
@@ -388,11 +404,24 @@ it doesn't report them.
 - **Overwrites store, then drop.** `x = new ...` creates the new value before the old one drops (Rust's order too).
   With a pool at capacity that matters: the terminal's region scroll drops the top line first (`LineAt(top) =
   default;`) so its buffer is back before the new line takes one. `= default` is the drop idiom, Rust's `drop(x)`.
-- **`move this` desugars to a trailing optional parameter**, `global::__KeenThis __keenThis = default`, so calls bind
-  unchanged and other files can see that a method consumes; the lowering removes it. A consuming method that returns
-  `this` (the builder steps) gets a drop flag, `__keenKeep`: the receiver moves to the caller instead of dropping. A
-  consuming call on `this` (inside the type) is KEEN004. On a type that isn't owned, `move this` only constrains callers.
-  `move this` with a `params` parameter is KEEN001.
+- **Consuming methods are Patina's `[ConsumesThis]` (since Patina 1.3.0).** As first built, `M(move this)` desugared to
+  a trailing marker parameter (`global::__KeenThis __keenThis = default`), the builder steps were consuming methods that
+  returned `this` behind a drop flag (`__keenKeep`), and a call needed `move` on its receiver (KEEN004). design.md now
+  writes the attribute instead, and Patina 1.3.0 checks it: the call moves the receiver (a later use is PAT002,
+  "consumed by 'Build()'" when written by hand), a borrowed receiver is PAT028, and the method must discharge `this`
+  (PAT001). So the marker, the drop flag and KEEN004 are gone; `move this` in a parameter list is KEEN001, naming the
+  attribute ("'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R Build()'"). The
+  compiler recognizes the attribute the way Patina does: on the method, a method it overrides, or an interface method
+  it implements. On a type that isn't owned, the compiler writes no drop (Patina reports the attribute there, PAT027).
+- **The call moves the receiver with a clearing move.** Patina moves `b` for `b.Build()` but doesn't clear it, so the
+  drop at the end of `b`'s scope would be PAT002 and, at run time, a second `Dispose`. The lowering writes
+  `Own.Move(ref b).Build()` for an owned local or parameter; `(move b).Build()` lowers to the same. Patina's message
+  for a later use is then "used after it was moved" rather than "consumed by 'Build()'".
+- **`[ReturnsThis]` is inferred, on classes only.** The fluent steps are plain methods that return `this`; Patina needs
+  `[ReturnsThis]` to treat `b.Url(u);` as a borrow of `b` and `new B().Url(u).Build()` as one owner flowing through the
+  chain. The compiler emits it on a non-abstract instance method of a `.keen` class whose every return is `this` (in
+  parentheses or a cast too; returns inside lambdas and local functions don't count), returning the class, a base class
+  or an interface of it, and not async. A struct's `return this` is a copy, not the receiver, so structs don't get it.
 - **Disposable parameters borrow.** design.md says a by-value parameter of an owned type takes ownership; for the
   `IDisposable` rule that would close every `Stream` or `Socket` passed to a `.keen` method (Router's `Pump(Socket)`).
   So a value is owned by the `IDisposable` rule only where the code creates it: a local initialized by `new` or a call
@@ -414,16 +443,19 @@ What phase 2 found, against Patina.NET 1.2.0:
    then `OwnerArray<T>`'s own use of `OwnedArray<T>` and `Lease<T>` (whose `T` isn't `[MoveSafe]`, because they expose
    `Memory<T>`) is PAT026. Those types hold the array and never copy an element, so `KeenSharp.Core` suppresses PAT026
    around those three lines.
-4. **Consuming methods.** `(move b).Build()` lowers to `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at
-   the `.keen` line, as for any move. The receiver's drop (`this.Dispose()` in the `finally`) is quiet.
+4. **Consuming methods** (since Patina 1.3.0, `[ConsumesThis]`). `b.Build()` and `(move b).Build()` both lower to
+   `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at the `.keen` line and `b`'s own drop is quiet. Inside the
+   method, Patina treats `this` like an `[Owns]` parameter; the compiler's `this.Dispose()` in the `finally` releases it
+   on every path, so PAT001 is quiet, also when the body took some fields first. A call on an `in` parameter is PAT028
+   at the `.keen` line. A fluent chain on a temporary, with the inferred `[ReturnsThis]` on its steps, is quiet.
 5. **An explicit `Dispose()` on an owned local is PAT004** at the compiler's drop ("may already have been released"):
    correct, since Keen# code doesn't call `Dispose`.
 
 **Patina changes that would help** (not made here): a way to mark a generic type as holding `T` without copying it
 that doesn't also forbid `Memory<T>` members (or treating `Memory<T>` as a borrow, as `Span<T>` is), which would remove
 the PAT026 pragma; and ownership tracking through array elements (`ref a[i]`), which would let Patina check
-hand-written C# rings like `CellBuffer.Pooled`. Phase 1's request (a recognized clearing move) still stands: the drop
-pragmas are still there.
+hand-written C# rings like `CellBuffer.Pooled`. Phase 1's request, a recognized clearing move, shipped in Patina 1.3.0
+(`Own.Move(ref x)`), and the drop pragmas are gone.
 
 ### Not handled in phase 2
 

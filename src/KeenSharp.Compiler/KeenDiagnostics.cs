@@ -25,9 +25,9 @@ public static class KeenDiagnostics
     // KEEN003 is retired: it reported 'new T[n]' with no allocator in an assembly that forbade GC allocation, and the
     // language no longer has allocation levels. The ID is not reused.
 
-    /// <summary>KEEN004: a consuming method (<c>move this</c>) called on a receiver that is neither <c>move x</c> nor a temporary.</summary>
-    public static readonly DiagnosticDescriptor KEEN004_ConsumingReceiver = new(
-        "KEEN004", "A consuming method needs 'move' on its receiver", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+    // KEEN004 is retired: it required 'move' on the receiver of a consuming method ('move this'). Consuming methods are
+    // Patina's [ConsumesThis] now, and the call site needs no 'move': Patina moves the receiver, and reports a borrowed
+    // one (PAT028). The ID is not reused.
 
     /// <summary>
     /// KEEN005: two allocators serve the same type in one scope and one of them is unnamed (it could never be selected),

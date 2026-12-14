@@ -419,13 +419,39 @@ internal sealed class OwnershipFacts
             && parameter.OriginalDefinition.Type is not ITypeParameterSymbol
             && !(parameter.ContainingSymbol is IMethodSymbol method && HasReleasesFor(method, parameter));
 
-    /// <summary>Whether <paramref name="method"/> consumes its receiver (<c>move this</c>): it has the marker parameter.</summary>
+    /// <summary>
+    /// Whether <paramref name="method"/> consumes its receiver: Patina's <c>[ConsumesThis]</c> on the method, a method
+    /// it overrides, or an interface method it implements (Patina reads the contract the same way).
+    /// </summary>
     public static bool IsConsuming(IMethodSymbol? method)
-        => method is not null && method.Parameters.Any(IsConsumingMarker);
+        => method is { IsStatic: false, MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation }
+            && HasReceiverContract(method, "ConsumesThisAttribute");
 
-    /// <summary>Whether <paramref name="parameter"/> is the one <c>move this</c> desugars to.</summary>
-    public static bool IsConsumingMarker(IParameterSymbol parameter)
-        => parameter.Type is INamedTypeSymbol { Name: Desugarer.ConsumingParameterType, ContainingNamespace.IsGlobalNamespace: true };
+    /// <summary>Whether <paramref name="method"/> carries Patina's <c>[ReturnsThis]</c> itself.</summary>
+    public static bool DeclaresReturnsThis(IMethodSymbol method) => HasPatinaAttribute(method, "ReturnsThisAttribute");
+
+    private static bool HasReceiverContract(IMethodSymbol method, string attribute)
+    {
+        for (var current = method; current is not null; current = current.OverriddenMethod)
+        {
+            if (HasPatinaAttribute(current, attribute))
+            {
+                return true;
+            }
+        }
+
+        var type = method.ContainingType;
+        foreach (var implemented in type.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()))
+        {
+            if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(implemented), method)
+                && HasPatinaAttribute(implemented, attribute))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool HasReleasesFor(IMethodSymbol method, IParameterSymbol parameter)
         => method.GetAttributes().Any(a => IsPatina(a.AttributeClass, "ReleasesAttribute")

@@ -1,9 +1,12 @@
-// Pattern #6, consuming builder: a method declared with 'move this' consumes its receiver. Each step takes the
-// builder and hands it back ('return this'); Build takes it and drops it, after moving the body out with 'take'.
-// After 'var r = (move b).Build();', using 'b' is an error (Patina's PAT002, at the .keen line), and calling a
-// consuming method without 'move' ('b.Build()') is KEEN004: the reuse bug the C# version allows can't compile.
+// Pattern #6, consuming builder. Build is marked [ConsumesThis] (Patina's attribute): it takes ownership of its
+// receiver, moves the body out with 'take', and the builder drops when Build returns. The steps (Url, Header, Body)
+// are plain methods that return 'this'; the compiler marks them [ReturnsThis], so the result carries the receiver's
+// ownership: on a temporary ('new RequestBuilder().Url(...)') the chain owns the builder and hands it to Build, and on
+// a variable ('b.Url(...)') it is only a borrow of 'b'. The call site needs no 'move': after 'var r = b.Build();',
+// using 'b' is an error (Patina's PAT002, at the .keen line), so the reuse bug the C# version allows can't compile.
 using System;
 using KeenSharp;
+using Patina;
 
 namespace Keen.Samples;
 
@@ -11,10 +14,10 @@ namespace Keen.Samples;
 public struct Request
 {
     private readonly string _url;
-    private byte[] _body;
+    private Lease<byte> _body;
     private readonly int _headers;
 
-    public Request(string url, byte[] body, int headers)
+    public Request(string url, Lease<byte> body, int headers)
     {
         _url = url;
         _body = move body;
@@ -31,41 +34,44 @@ public struct Request
 public class RequestBuilder
 {
     private string _url = string.Empty;
-    private byte[] _body;               // owned: dropped with the builder unless Build moves it out
+    private Lease<byte> _body;          // owned: dropped with the builder unless Build moves it out
     private int _headers;
 
-    public RequestBuilder Url(move this, string url)
+    // 'url' by value, not 'in string': the builder keeps it.
+    public RequestBuilder Url(string url)
     {
         _url = url;
         return this;
     }
 
-    public RequestBuilder Header(move this, string name)
+    public RequestBuilder Header(string name)
     {
         _headers++;
         return this;
     }
 
-    public RequestBuilder Body(move this, int length)
+    public RequestBuilder Body(int length)
     {
-        _body = new byte[length];       // an owned array (ArrayPool<byte>.Shared: no allocator in scope)
+        _body = Lease<byte>.Rent(length);   // rented from ArrayPool<byte>.Shared; assigning drops any earlier body
         return this;
     }
 
     // Consumes the builder: the body moves into the request, and the builder drops when Build returns.
-    public Request Build(move this) => new Request(_url, take _body, _headers);
+    [ConsumesThis] public Request Build() => new Request(_url, take _body, _headers);
 }
 
 public static class BuilderSample
 {
     public static void Run()
     {
-        Console.WriteLine("#6 consuming builder: each step moves the builder; Build consumes it");
+        Console.WriteLine("#6 consuming builder: the steps return the builder; Build consumes it");
         var request = new RequestBuilder().Url("https://example.com/").Header("Accept").Header("Host").Body(32).Build();
         Console.WriteLine($"  {request.Url}: {request.Headers} headers, {request.BodyLength}-byte body");
 
-        var builder = new RequestBuilder().Url("https://example.com/later");
-        var later = (move builder).Build();         // 'builder' is gone; 'builder.Header(...)' here would not compile
+        var builder = new RequestBuilder();
+        builder.Url("https://example.com/later");   // a borrow of 'builder', which still owns it
+        builder.Header("Accept");
+        var later = builder.Build();                // consumes 'builder': 'builder.Header(...)' here would not compile
         Console.WriteLine($"  {later.Url}: {later.Headers} headers, {later.BodyLength}-byte body");
     }
 }

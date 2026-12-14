@@ -13,8 +13,8 @@ namespace KeenSharp.Compiler;
 /// Lowers one desugared <c>.keen</c> syntax tree to plain C#, driven by the semantic model of the binding compilation.
 /// See docs/milestone2.md for the rules; in short:
 /// <list type="number">
-///   <item><c>move x</c> becomes <c>global::Patina.Own.Move(ref x)</c> (the file's own copy of <c>Own</c>, see
-///   <see cref="OwnCopy"/>), and <c>take this.f</c> (or <c>move this.f</c>) becomes <c>global::Patina.Own.Take(ref this.f)</c>.</item>
+///   <item><c>move x</c> becomes <c>global::Patina.Own.Move(ref x)</c>, Patina's clearing move, and <c>take this.f</c>
+///   (or <c>move this.f</c>) becomes <c>global::Patina.Own.Take(ref this.f)</c>.</item>
 ///   <item><c>return x;</c> of an owned local becomes <c>return global::Patina.Own.Take(ref x);</c>.</item>
 ///   <item>An owned local's remaining scope is wrapped in <c>try { ... } finally { x?.Dispose(); }</c>; by-value owned
 ///   parameters get <c>[Owns]</c> and are dropped the same way at the end of the method.</item>
@@ -23,7 +23,7 @@ namespace KeenSharp.Compiler;
 ///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
 ///   allocators.</item>
 ///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
-///   consuming methods (rule 10).</item>
+///   consuming methods (rule 10, <c>[ConsumesThis]</c>, and <c>[ReturnsThis]</c> inferred).</item>
 /// </list>
 /// Every token copied from the source carries its <c>.keen</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
@@ -37,8 +37,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public const string StartsLineKind = "keen.startsline";
 
     private static readonly SyntaxAnnotation StartsLine = new(StartsLineKind);
-
-    private const string DropPragmaIds = "PAT002, PAT003";
 
     private readonly SemanticModel _model;
     private readonly SyntaxTree _tree;
@@ -59,32 +57,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         _diagnostics = diagnostics;
         _newLine = source.Text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
     }
-
-    /// <summary>Whether the lowered code calls <c>global::Patina.Own</c>, so the file needs <see cref="OwnCopy"/>.</summary>
-    public bool UsesOwn { get; private set; }
-
-    /// <summary>
-    /// The file's own copy of <c>Patina.Own</c>. Patina recognizes its helpers by name, including user copies, so this
-    /// copy behaves exactly like Patina's and adds one overload: <c>Move(ref x)</c>, a move Patina sees as a move (so a
-    /// later use is PAT002) that also clears the variable at run time (so the drop at scope end finds it empty).
-    /// Patina's own <c>Take(ref x)</c> clears it too, but Patina then treats the variable as unassigned and reports no
-    /// use after it. The copy is <c>file</c>-local, so it shadows <c>Patina.Own</c> in this file only.
-    /// </summary>
-    public static string OwnCopy(string newLine) => string.Join(newLine,
-        "namespace Patina",
-        "{",
-        "    /// <summary>Keen#: this file's copy of Patina.Own, with Move(ref x). See the Keen# docs, milestone2.md, \"Patina interplay\".</summary>",
-        "    file static class Own",
-        "    {",
-        "        public static T Move<[global::Patina.MoveSafe] T>(ref T location) { var value = location; location = default!; return value; }",
-        "        public static T Move<[global::Patina.MoveSafe] T>(T value) => value;",
-        "        public static T Take<[global::Patina.MoveSafe] T>(ref T location) { var value = location; location = default!; return value; }",
-        "        public static T Escape<[global::Patina.MoveSafe] T>(T value) => value;",
-        "        public static T Claim<[global::Patina.MoveSafe] T>(T value) => value;",
-        "        public static void Forget<[global::Patina.MoveSafe] T>(T value) { }",
-        "    }",
-        "}",
-        string.Empty);
 
     // ---------------------------------------------------------------------------------------------------------------
     // Source positions
@@ -160,8 +132,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var marker = MarkerName(node);
         if (marker is null)
         {
-            CheckConsumingCall(node);
-            return base.VisitInvocationExpression(node);
+            return LowerConsumingCall(node) ?? base.VisitInvocationExpression(node);
         }
 
         if (marker == "NewIn")
@@ -176,8 +147,8 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         ExpressionSyntax lowered;
         switch (target)
         {
-            case IFieldSymbol:
-                lowered = OwnCall("Take", visitedOperand);
+            case IFieldSymbol field:
+                lowered = OwnCall("Take", ClearableField(visitedOperand, field));
                 break;
             case var _ when operand is ElementAccessExpressionSyntax element && _model.GetTypeInfo(element.Expression).Type is IArrayTypeSymbol:
                 // An array element: 'take lines[i]' leaves the element empty.
@@ -236,12 +207,22 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     private static string? MarkerName(InvocationExpressionSyntax node) => OwnershipFacts.MarkerName(node);
 
     private ExpressionSyntax OwnCall(string method, ExpressionSyntax location)
-    {
-        UsesOwn = true;
-        return InvocationExpression(
+        => InvocationExpression(
             ParseExpression("global::Patina.Own." + method),
             ArgumentList(SingletonSeparatedList(Argument(null, Token(SyntaxKind.RefKeyword).WithTrailingTrivia(Space), location))));
-    }
+
+    /// <summary>
+    /// A field <c>Own.Take</c> clears: <c>f!</c> when it is a non-nullable reference, since <c>Take(ref T? location)</c>
+    /// writes <c>null</c> to it (CS8601 otherwise). An owned field is empty once taken, which Patina tracks.
+    /// </summary>
+    private ExpressionSyntax ClearableField(ExpressionSyntax location, IFieldSymbol field)
+        => NeedsClearSuppression(field)
+            ? PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, location)
+            : location;
+
+    /// <summary>Whether <paramref name="field"/> lowers to a non-nullable reference (an owned array lowers to a struct).</summary>
+    private bool NeedsClearSuppression(IFieldSymbol field)
+        => !field.Type.IsValueType && field.Type.NullableAnnotation != NullableAnnotation.Annotated && !_facts.IsOwnedArray(field.OriginalDefinition);
 
     /// <summary>The managed owned local or parameter <paramref name="expression"/> names, in its own function.</summary>
     private ISymbol? ManagedVariable(ExpressionSyntax expression)
@@ -301,11 +282,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node)
     {
         var visited = (ReturnStatementSyntax)base.VisitReturnStatement(node)!;
-        if (_consuming is { Keeps: true } && node.Expression is ThisExpressionSyntax)
-        {
-            return KeepThis(node, visited);
-        }
-
         return node.Expression is null || visited.Expression is null
             ? visited
             : visited.WithExpression(LowerReturnValue(node.Expression, visited.Expression));
@@ -527,8 +503,8 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             .WithModifiers(VisitList(declaration.Modifiers));
 
     /// <summary>
-    /// <c>try { body } finally { drops }</c>. A drop after a move finds the variable empty, which Patina can't see
-    /// (it reports PAT002/PAT003 there), so the drops sit between pragmas; uses after a move elsewhere are still reported.
+    /// <c>try { body } finally { drops }</c>. A drop after a move (<c>Own.Move(ref x)</c>) finds the variable empty, and
+    /// Patina knows it: dropping a moved-and-cleared variable is quiet, and releases it on the paths where it wasn't moved.
     /// </summary>
     private TryStatementSyntax TryFinally(IReadOnlyList<StatementSyntax> body, IReadOnlyList<ISymbol> dropOrder, DropSite site)
         => TryFinally(body, [.. dropOrder.Select(DropText)], site);
@@ -544,9 +520,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             indent + "}" + nl +
             indent + "finally" + nl +
             indent + "{" + nl +
-            "#pragma warning disable " + DropPragmaIds + " // Keen#: a moved-from variable is empty, and dropping it does nothing" + nl +
             drops +
-            "#pragma warning restore " + DropPragmaIds + nl +
             indent + "}" + nl;
         var statement = (TryStatementSyntax)ParseStatement(text);
         statement = statement.ReplaceTokens(
@@ -584,11 +558,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     {
         var symbol = _model.GetDeclaredSymbol(node);
         var owned = RegisterOwnedParameters(node.ParameterList);
-        var outer = _consuming;
-        _consuming = OwnershipFacts.IsConsuming(symbol) ? new ConsumingContext(ReturnsThis(node.Body, node.ExpressionBody)) : null;
         var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node)!;
-        var consuming = _consuming;
-        _consuming = outer;
 
         if (symbol is not null && _facts.IsOwnedArray(symbol))
         {
@@ -602,7 +572,21 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
         }
 
-        return consuming is null ? visited : LowerConsumingMethod(node, visited, symbol!, consuming);
+        if (symbol is null)
+        {
+            return visited;
+        }
+
+        if (OwnershipFacts.IsConsuming(symbol) && _facts.IsKeenOwnedType(symbol.ContainingType) && !MovesThis(node))
+        {
+            visited = LowerConsumingMethod(node, visited, symbol);
+        }
+        else if (InfersReturnsThis(node, symbol))
+        {
+            visited = AddAttribute(visited, "global::Patina.ReturnsThis");
+        }
+
+        return visited;
     }
 
     public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
@@ -622,10 +606,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)
     {
         var owned = RegisterOwnedParameters(node.ParameterList);
-        var outer = _consuming;
-        _consuming = null;
         var visited = (LocalFunctionStatementSyntax)base.VisitLocalFunctionStatement(node)!;
-        _consuming = outer;
         if (_model.GetDeclaredSymbol(node) is IMethodSymbol function && _facts.IsOwnedArray(function))
         {
             visited = visited.WithReturnType(LowerDeclaredType(function.ReturnType, visited.ReturnType));
@@ -949,8 +930,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var (line, column) = Position(original.Identifier.SpanStart);
         var memberIndent = IndentOf(original.CloseBraceToken) + "    ";
         var nl = _newLine;
-        var drops = fields.Select(f => "global::Patina.Own.Take(ref this." + Escape(f.Name) + ")" + (OwnershipFacts.IsNullable(f.Type) ? "?" : string.Empty) + ".Dispose();").ToList();
-        UsesOwn |= drops.Count > 0;
+        var drops = fields.Select(f => "global::Patina.Own.Take(ref this." + Escape(f.Name) + (NeedsClearSuppression(f) ? "!" : string.Empty) + ")" + (OwnershipFacts.IsNullable(f.Type) ? "?" : string.Empty) + ".Dispose();").ToList();
 
         var handWritten = original.Members.OfType<MethodDeclarationSyntax>()
             .FirstOrDefault(m => m.Identifier.ValueText == "Dispose" && m.ParameterList.Parameters.Count == 0 && m.Arity == 0

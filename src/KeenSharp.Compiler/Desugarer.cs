@@ -19,8 +19,6 @@ namespace KeenSharp.Compiler;
 ///   becomes <c>[global::__KeenAllocator] Pool&lt;T&gt; name = ...;</c>. In a block, <c>using new Pool&lt;T&gt;(...);</c> becomes
 ///   <c>using var __keenAlloc0 = new Pool&lt;T&gt;(...);</c>; the named form is already a C# using declaration.</item>
 ///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>.</item>
-///   <item>A consuming method's <c>move this</c> parameter becomes a trailing <c>global::__KeenThis __keenThis = default</c>
-///   parameter, so calls bind unchanged; the lowering removes it.</item>
 /// </list>
 /// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.keen</c> source.
 /// </summary>
@@ -50,21 +48,10 @@ public static class Desugarer
         internal sealed class __KeenAllocatorAttribute : global::System.Attribute
         {
         }
-
-        // The type of the parameter that stands for 'move this' in a consuming method.
-        internal readonly struct __KeenThis
-        {
-        }
         """;
 
     /// <summary>The attribute that marks an allocator field (without the <c>Attribute</c> suffix).</summary>
     public const string AllocatorAttributeName = "__KeenAllocator";
-
-    /// <summary>The type of the parameter that marks a consuming method.</summary>
-    public const string ConsumingParameterType = "__KeenThis";
-
-    /// <summary>The name of the parameter that marks a consuming method.</summary>
-    public const string ConsumingParameterName = "__keenThis";
 
     /// <summary>The prefix of the name an unnamed allocator gets.</summary>
     public const string UnnamedAllocatorPrefix = "__keenAlloc";
@@ -72,7 +59,6 @@ public static class Desugarer
     private const string MovePrefix = "global::" + MarkerTypeName + ".Move(";
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
     private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
-    private const string ConsumingParameter = "global::" + ConsumingParameterType + " " + ConsumingParameterName + " = default";
 
     /// <summary>Desugars one <c>.keen</c> file.</summary>
     /// <param name="text">The <c>.keen</c> source.</param>
@@ -113,8 +99,8 @@ public static class Desugarer
             var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
             switch (token.Text)
             {
-                case "move" when next.IsKind(SyntaxKind.ThisKeyword) && IsConsumingParameter(tokens, braces, i):
-                    DesugarConsumingParameter(tokens, braces, i, edits, diagnostics, source, path);
+                case "move" when next.IsKind(SyntaxKind.ThisKeyword) && IsReceiverParameter(tokens, braces, i):
+                    RemoveReceiverParameter(tokens, braces, i, edits, diagnostics, source, path);
                     i++;
                     break;
                 case "move" or "take":
@@ -166,7 +152,7 @@ public static class Desugarer
             if (next.IsKind(SyntaxKind.ThisKeyword) && last == i + 1)
             {
                 diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(keyword.SpanStart, next.Span.End),
-                    $"'{keyword.Text} this' is only valid as the first parameter of a method, which makes it a consuming method: 'public R Build(move this) {{ ... }}'. To consume a value, call a consuming method on it: '(move x).Build()'."));
+                    $"'{keyword.Text} this' isn't valid: 'this' can't be moved out of. A method that takes ownership of its receiver is marked [ConsumesThis] (Patina), as in '[ConsumesThis] public R Build()', and calling it moves the receiver."));
                 return i + 1;
             }
 
@@ -199,9 +185,10 @@ public static class Desugarer
 
     /// <summary>
     /// Whether <c>move this</c> at <paramref name="i"/> opens a method's parameter list: <c>M(move this)</c> or
-    /// <c>M(move this, int x)</c>, where the list is followed by a body (<c>{</c>, <c>=&gt;</c> or <c>where</c>).
+    /// <c>M(move this, int x)</c>, where the list is followed by a body (<c>{</c>, <c>=&gt;</c> or <c>where</c>). That was
+    /// an earlier draft's consuming method, now <c>[ConsumesThis]</c>.
     /// </summary>
-    private static bool IsConsumingParameter(SyntaxToken[] tokens, int[] partners, int i)
+    private static bool IsReceiverParameter(SyntaxToken[] tokens, int[] partners, int i)
     {
         if (i < 2 || !tokens[i - 1].IsKind(SyntaxKind.OpenParenToken) || i + 2 >= tokens.Length
             || !(tokens[i + 2].IsKind(SyntaxKind.CloseParenToken) || tokens[i + 2].IsKind(SyntaxKind.CommaToken)))
@@ -225,32 +212,26 @@ public static class Desugarer
     }
 
     /// <summary>
-    /// <c>M(move this, int x)</c> becomes <c>M(int x, global::__KeenThis __keenThis = default)</c>: a trailing optional
-    /// parameter, so calls bind unchanged and the lowering can find the method.
+    /// <c>M(move this, int x)</c>: KEEN001, pointing at the attribute that replaced it. <c>move this</c> (and its comma)
+    /// is removed, so the rest of the file still binds.
     /// </summary>
-    private static void DesugarConsumingParameter(
+    private static void RemoveReceiverParameter(
         SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
     {
         var close = partners[i - 1];
-        for (var j = i + 2; j < close; j++)
+        var n = i - 2;
+        for (var depth = 0; n > 0 && (depth > 0 || !tokens[n].IsKind(SyntaxKind.IdentifierToken)); n--)
         {
-            if (tokens[j].IsKind(SyntaxKind.ParamsKeyword))
-            {
-                diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End),
-                    "A consuming method ('move this') can't have a 'params' parameter yet."));
-                return;
-            }
+            depth += tokens[n].IsKind(SyntaxKind.GreaterThanToken) ? 1 : tokens[n].IsKind(SyntaxKind.LessThanToken) ? -1 : 0;
         }
 
-        if (tokens[i + 2].IsKind(SyntaxKind.CloseParenToken))
-        {
-            edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End), ConsumingParameter));
-            return;
-        }
+        var name = tokens[n].Text;
+        var rest = tokens[i + 2].IsKind(SyntaxKind.CloseParenToken) ? string.Empty : "...";
+        diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End),
+            $"'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R {name}({rest})' (with 'using Patina;')."));
 
-        // 'move this, ' goes; the marker parameter goes last.
-        edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 3].SpanStart), string.Empty));
-        edits.Add(new TextEdit(new TextSpan(tokens[close].SpanStart, 0), ", " + ConsumingParameter));
+        var end = tokens[i + 2].IsKind(SyntaxKind.CommaToken) ? tokens[i + 3].SpanStart : tokens[close].SpanStart;
+        edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, end), string.Empty));
     }
 
     /// <summary>
