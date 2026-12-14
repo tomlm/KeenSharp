@@ -6,6 +6,7 @@
   <Folder Name="/spike/">
     <Project Path="spike/CellBuffer.Baseline/CellBuffer.Baseline.csproj" />
     <Project Path="spike/CellBuffer.NoGC/CellBuffer.NoGC.csproj" />
+    <Project Path="spike/CellBuffer.Pooled/CellBuffer.Pooled.csproj" />
     <Project Path="spike/CellBuffer.NativePooled/CellBuffer.NativePooled.csproj" />
   </Folder>
   <Folder Name="/src/">
