@@ -6,24 +6,28 @@ Dec 13, 2026. Tracks [design.md](design.md) milestones against what is built. Mi
 ## Milestone 1: plain C# with Patina and Patina.Runtime
 
 The design's milestone 1 has grown since the first spike: it now includes explicit allocators and allocator
-lifetime rules.
+lifetime rules. Since the Dec 13 design update, those allocators sit over managed pools by default, the IL check runs at
+the `PooledGC` level, and native allocators are the optional `KeenSharp.Native` (design milestone 6, pulled forward
+because the spike already had them).
 
 | Design item | Status | Where |
 | --- | --- | --- |
 | Patina strict mode turns ownership warnings into errors | Done | Patina.NET 1.1.0, `PatinaStrict=true` ([PR #3](https://github.com/tomlm/Patina.NET/pull/3)) |
-| Strict rules: values from an allocator cannot outlive it | Not started | Patina (new rule; needs an owned value linked to a second owner in the flow analysis) |
-| Strict rules: pool leases must be returned or moved | Done with existing rules | PAT001/PAT002/PAT004/PAT008/PAT010 on `Lease<T>`, covered by `RuntimeTypesTests` |
-| Explicit allocators: `using var pool = new Pool<Buffer>(...); var buf = pool.New();` | Done | `KeenSharp.Core`: `Pool<T>`, `Lease<T>` (moved from Patina.Runtime; Patina PR #4 closed) |
-| Bump arena | Done | `KeenSharp.Core`: `Arena` |
+| Strict rules: values from an allocator cannot outlive it | Done | Patina 1.2.0: `[return: AllocatedFrom]` on `New()` (PAT025), `[InvalidatesBorrows]` on `Reset()` (PAT002 after reset); tested over managed and native allocators in `OwnershipRulesTests` |
+| Strict rules: pool leases must be returned or moved | Done with existing rules | PAT001/PAT002/PAT004/PAT008/PAT010 on `Lease<T>` and `NativeLease<T>`, covered by `OwnershipRulesTests` |
+| Explicit allocators over managed pools: `using var pool = new Pool<Buffer>(...); var buf = pool.New();` | Done | `KeenSharp.Core`: `Pool<T>`/`Lease<T>` over a private `ArrayPool<T>`, allocation-free double-return detection |
+| Bump arena | Done | `KeenSharp.Core`: `Arena` over chunks from `ArrayPool<byte>.Shared` (managed); `KeenSharp.Native`: `NativeArena` |
+| Native allocators (design milestone 6, optional) | Done, pulled forward | `KeenSharp.Native`: `NativePool<T>`, `NativeLease<T>`, `NativeArena`, `NativeHeap`, `IAllocator`, `NativeMemoryManager<T>` |
 | Optional generator: `[Allocator<Pool<Buffer>>(...)]` emits the pool field, helpers and Dispose | Not started (optional) | Patina.Generators |
-| IL check rejects `newobj` of reference types, `box`, `newarr` | Done, plus allocating BCL calls and string literals | `src/KeenSharp.Verifier`, rules KS001-KS005 |
-| One real workload rewritten under these rules | Done, twice | `spike/CellBuffer.NoGC` (one native slab) and `spike/CellBuffer.Pooled` (the baseline's line-per-object shape, lines leased from `Pool<BufferCell>`) |
-| Benchmark: flat GC allocations, equal or better throughput | Done; one scenario inconclusive | [spike-results.md](spike-results.md) |
+| IL check at the `PooledGC` level: flags allocations outside recognized pools | Done | `src/KeenSharp.Verifier`: KS001-KS005 at both levels, KS006 (managed pool in a `NoGC` assembly) at the `NoGC` level |
+| One real workload rewritten under these rules | Done, three times | `spike/CellBuffer.NoGC` (one native slab), `spike/CellBuffer.Pooled` (the baseline's line-per-object shape over the managed `Pool<BufferCell>`, `PooledGC`) and `spike/CellBuffer.NativePooled` (the same over `NativePool<BufferCell>`, `NoGC`) |
+| Benchmark: flat steady-state allocations, equal or better throughput | Done for NoGC and NativePooled (one scenario inconclusive); managed Pooled pending a run | [spike-results.md](spike-results.md); tests already assert zero allocations after warm-up for Pooled |
 | A list of the friction only a compiler fixes | Draft below | This file, then spike-results.md |
 
 ### Remaining work
 
-1. **Patina rule: a lease cannot outlive its pool.**
+1. **Patina rule: a lease cannot outlive its pool.** *Done in Patina 1.2.0* (`[return: AllocatedFrom]`, PAT025, and
+   `[InvalidatesBorrows]` for `Reset`); kept here for the record.
    - A lease from `pool.New()` must not be stored anywhere that outlives `pool`, or returned past it.
    - Disposing a pool while a lease from it is live is an error. Today only the debug guards catch it, at run time.
    - Arenas are half done already: an `Arena` allocation is a `Span`, which Patina treats as a view into the arena,
@@ -44,23 +48,32 @@ lifetime rules.
    - Open point: a type parameter used only by `ref` never copies (`AllocAssert.Zero<TState>(ref TState, ...)` takes
      the spike's owned grid that way), so either the rule allows it or such helpers need `[MoveSafe]`.
    - An annotation pack for the BCL generics that never duplicate `T` (`Span<T>`, `ReadOnlySpan<T>` as borrows).
-6. **`KeenSharp.Core`: `IAllocator` and `MemoryManager<T>`** (design.md, "Allocator kinds").
+6. **`KeenSharp.Native`: `IAllocator` and `MemoryManager<T>`** (design.md, "Allocator kinds"). *Moved to the optional
+   package with the native allocators.* The managed `Lease<T>` needs no bridge: its `Memory` property works directly.
    - An `IAllocator` interface over the heap, `Pool<T>` and `Arena`, so `new(x) T()` has one lowering target.
    - A `MemoryManager<T>` over native buffers, so they reach `Memory<T>`-based APIs (`Stream.ReadAsync` and so on).
    - mimalloc as an optional heap backend, behind the same interface.
    - **Status (Dec 13, 2026):** `IAllocator` (`Allocate(size, alignment)` zeroed, `Free`, `FreesIndividually`) is in
-     `KeenSharp.Core`, with `NativeHeap` (stateless, over `NativeMemory.AlignedAlloc`), `Arena` (any power-of-two
-     alignment; `Free` is a no-op) and `Pool<T>` (a block is a whole slot; `Free` finds the slot from the address)
-     implementing it. `Allocator.New<T, TAlloc>(ref alloc)` / `Allocator.Drop` is the lowering target for
+     `KeenSharp.Native`, with `NativeHeap` (stateless, over `NativeMemory.AlignedAlloc`), `NativeArena` (any
+     power-of-two alignment; `Free` is a no-op) and `NativePool<T>` (a block is a whole slot; `Free` finds the slot
+     from the address) implementing it. `Allocator.New<T, TAlloc>(ref alloc)` / `Allocator.Drop` is the lowering target for
      `new(x) T()`, zero-GC through constrained generics. `NativeMemoryManager<T>` bridges native blocks and leases
      to `Memory<T>`: created once (`[AllowGC]` on `Create`), re-pointed with `Retarget` without allocating.
      mimalloc is deferred: it needs a native binary.
-   - **Footprint harness:** `benchmarks/CellBuffer.Footprint` runs the three CellBuffer variants through a mixed
-     workload under the JIT and as NativeAOT (`run-footprint.ps1`). Numbers not recorded yet; run on a quiet machine.
+   - **Footprint harness:** `benchmarks/CellBuffer.Footprint` runs the four CellBuffer variants (`baseline`, `nogc`,
+     `pooled`, `nativepooled`) through a mixed workload under the JIT and as NativeAOT (`run-footprint.ps1`). Numbers
+     not recorded yet; run on a quiet machine.
+7. **Benchmark the managed `CellBuffer.Pooled`** in the BenchmarkDotNet suite and the footprint harness, and add its
+   column to spike-results.md. That is the milestone's exit measurement for the default backing.
+8. **Friction from the managed variant** (draft, add to the list below once confirmed by the benchmark write-up):
+   storing a lease in a ring entry needs `Own.Escape`, because Patina doesn't track owners inside array elements, and
+   growing scrollback is warm-up for a managed pool (each line's array is rented the first time), where the native
+   slab exists up front.
 
 ### Friction list (draft)
 
-These came up while writing `CellBuffer.NoGC`, `CellBuffer.Pooled` and the `KeenSharp.Core` allocators. Each is something the KeenSharp compiler removes.
+These came up while writing `CellBuffer.NoGC`, the native-pool variant (now `CellBuffer.NativePooled`) and the
+native allocators (now `KeenSharp.Native`). Each is something the KeenSharp compiler removes.
 
 | Friction in C# | What KeenSharp does instead |
 | --- | --- |
@@ -73,7 +86,7 @@ These came up while writing `CellBuffer.NoGC`, `CellBuffer.Pooled` and the `Keen
 | **Exceptions and strings.** Argument checks go through throw helpers so string literals only appear on throw paths (KS005). | `Result<T, E>`; panics for the rest; UTF-8 strings. |
 | **Borrowed views.** `GetLine` returns a `Span<BufferCell>` into native memory. Nothing stops a caller keeping it across a `Resize`, which frees that memory. | The no-stored-borrows rule: a borrow cannot outlive the call that produced it. |
 | **Test plumbing.** Measuring allocations on owned state needed a custom `RefAction<T>` delegate type, because lambdas can't capture `ref` locals. | Struct closures over borrows. |
-| **Ownership behind pointers is invisible.** `CellBuffer.Pooled` stores each line's lease in a native array of line structs. Patina can't follow ownership through a raw pointer, so a planted leak (a region scroll that never returned its lease) built cleanly; only the tests' lease-count invariant caught it. | Owned fields and collections of owned values are part of the type system, so the compiler drops and checks them. |
+| **Ownership behind pointers is invisible.** `CellBuffer.NativePooled` stores each line's lease in a native array of line structs. Patina can't follow ownership through a raw pointer, so a planted leak (a region scroll that never returned its lease) built cleanly; only the tests' lease-count invariant caught it. | Owned fields and collections of owned values are part of the type system, so the compiler drops and checks them. |
 | **Pointer idioms fight the analyzer.** `Own.Take` is generic and can't take a pointer, and Patina counts a pointer cast (`(byte*)state`) as a move. The allocators had to free through their fields directly and compute offsets inline. | Owned classes are written as classes; the pointers only exist in the lowered C#. |
 | **Struct constructors.** `new Arena()` silently skipped a constructor whose parameters were all optional and produced an arena with no memory, caught only by a test. | Owned `class` construction always runs a constructor. |
 | **Fixed-size slots.** A pool's slot length is fixed, so a terminal resize to a new width needed a design choice. The first version took every line from a new pool on a width change, and was 2× slower than the baseline. The fix makes slots longer than lines and keeps the pool. | `new Line()` from a scope's allocator; how slots are sized is the allocator's business. |
@@ -91,21 +104,36 @@ These came up while writing `CellBuffer.NoGC`, `CellBuffer.Pooled` and the `Keen
 
 ## Decisions
 
-1. **How the workload uses the allocators:** a second NoGC variant, `CellBuffer.Pooled`, that keeps the
-   baseline's line-object shape with each line leased from a pool (Dec 13, 2026).
-2. **Where the allocators live:** `KeenSharp.Core`, Keen#'s core library, next to the system types the language will
-   build on (Dec 13, 2026). The design said Patina.Runtime, but native allocators belong with the compiler that
-   lowers `new` to them, and Patina.Runtime stays a set of annotated wrappers over standard .NET pooling. Patina PR #4
-   was closed. Patina stays at 1.1.0 (strict mode).
+1. **How the workload uses the allocators:** variants that keep the baseline's line-object shape with each line
+   leased from a pool (Dec 13, 2026): `CellBuffer.Pooled` over the managed default (`PooledGC`) and
+   `CellBuffer.NativePooled` over the native pool (`NoGC`).
+2. **Where the allocators live** (revised Dec 13, 2026, with the design's "managed by default, native optional"):
+   - **Managed, the default:** `KeenSharp.Core`, Keen#'s core library, at `[assembly: PooledGC]`. `Pool<T>`/`Lease<T>`
+     over `ArrayPool<T>` and `Arena` over pooled byte chunks. v1 adds no custom memory management to the default path.
+   - **Native, optional:** `KeenSharp.Native` (`NativePool<T>`, `NativeLease<T>`, `NativeArena`, `NativeHeap`,
+     `IAllocator`, `NativeMemoryManager<T>`), at `[assembly: NoGC]`. It references `KeenSharp.Core` for the one
+     `DebugGuards` switch.
+   - Patina.Runtime stays a set of annotated wrappers over standard .NET pooling, and its pools are recognized by the
+     verifier. Patina is at 1.2.0.
 3. **Allocator API vocabulary:** `pool.New()`/`TryNew()`, not `Rent()`/`Return()` (Dec 13, 2026). Keen# releases
    values when they go out of scope, so the API only names creation; `Dispose()` is the hook `using` (and later the
    compiler) calls to return the slot. It matches the design's `pool.New()` and lowers directly from `new T()`.
 
+4. **Verifier levels** (Dec 13, 2026): the assembly attribute declares the level, `[assembly: PooledGC]` (default
+   target) or `[assembly: NoGC]` (opt-in); both is KS000, neither is unchecked unless `--all` (which checks at
+   `PooledGC`). KS001-KS005 run at both levels; KS006 rejects calls into recognized managed pools
+   (`recognized-pools.txt`) at `NoGC` only. `MemoryPool<T>.Rent` and CommunityToolkit's `MemoryOwner<T>.Allocate`
+   allocate an owner object per call, so they are KS004 at both levels rather than allowed pool calls.
+5. **Build property:** `<KeenSharpVerifyLevel>PooledGC|NoGC</KeenSharpVerifyLevel>` replaces `<KeenSharpNoGC>`. It turns
+   the tooling on (annotations, strict Patina, verifier) and tells the verifier which level to expect; the attribute
+   stays the source of truth, and a mismatch fails the build (KS000).
+6. **Managed pool backing:** each `Pool<T>` rents from a private `ArrayPool<T>.Create(slotLength, capacity)`, not
+   `ArrayPool<T>.Shared`: the private pool keeps every returned array, so a steady state of up to `Capacity` leases
+   never allocates, and nothing outside can return into it. Double returns are caught by a per-slot return count
+   carried in the lease (always on, allocation-free).
+
 ## Housekeeping
 
 - Commit the `milestone1-spike` branch and open a PR; CI runs on it for the first time.
-- design.md still names Patina.Runtime as the home of the allocators ("Patina.Runtime's allocators are the
-  foundation", and in milestones 1 and 3); they are in `KeenSharp.Core` now.
-- design.md, Naming: the "GC-free libraries carry `[assembly: NoGC]`..." sentence appears twice, and the taglines
-  still include "Scope decides.".
-- design.md, line 443: the Annotations row reads `` `m``ove, take` ``, which looks like a typo for `` `move`, `take` ``.
+- design.md, Naming: the taglines still include "Scope decides.". (The earlier notes about Patina.Runtime as the
+  allocators' home, the duplicated NoGC sentence and the `` `m``ove `` typo were fixed by the Dec 13 design update.)
