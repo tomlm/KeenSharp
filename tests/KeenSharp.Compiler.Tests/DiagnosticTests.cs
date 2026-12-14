@@ -8,8 +8,8 @@ using KeenSharp.Analyzers.Allocations;
 namespace KeenSharp.Compiler.Tests;
 
 /// <summary>
-/// Keen#'s own diagnostics (KEEN0xx) at <c>.keen</c> locations, and the ownership errors Patina reports on the lowered
-/// code, mapped back to <c>.keen</c> lines through <c>#line</c>. Patina runs in strict mode, as the build runs it.
+/// Keen#'s own diagnostics (KEEN0xx) at <c>.ks</c> locations, and the ownership errors Patina reports on the lowered
+/// code, mapped back to <c>.ks</c> lines through <c>#line</c>. Patina runs in strict mode, as the build runs it.
 /// </summary>
 public class DiagnosticTests
 {
@@ -326,7 +326,7 @@ public class DiagnosticTests
     /// <summary>Pattern #2 (use after move) from patterns.md: an error at the line of the use.</summary>
     [Fact]
     public async Task Use_After_Move_Is_PAT002_At_The_Keen_Line()
-        => Assert.Equal([$"PAT002 Test.keen:{First + 6}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT002 Test.ks:{First + 6}"], await PatinaAsync("""
             public static class T
             {
                 public static int M()
@@ -340,7 +340,7 @@ public class DiagnosticTests
 
     [Fact]
     public async Task Use_After_A_Conditional_Move_Is_PAT003_At_The_Keen_Line()
-        => Assert.Equal([$"PAT003 Test.keen:{First + 6}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT003 Test.ks:{First + 6}"], await PatinaAsync("""
             public static class T
             {
                 public static int M(bool send)
@@ -354,7 +354,7 @@ public class DiagnosticTests
 
     [Fact]
     public async Task Use_Of_A_Moved_Parameter_Is_PAT002()
-        => Assert.Equal([$"PAT002 Test.keen:{First + 5}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT002 Test.ks:{First + 5}"], await PatinaAsync("""
             public static class T
             {
                 public static int M(Holder h, Res r)
@@ -372,7 +372,7 @@ public class DiagnosticTests
     /// </summary>
     [Fact]
     public async Task Implicit_Copy_Of_An_Owned_Class_Is_PAT010_And_Its_Drop_Is_PAT002()
-        => Assert.Equal([$"PAT010 Test.keen:{First + 5}", $"PAT002 Test.keen:{First + 7}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT010 Test.ks:{First + 5}", $"PAT002 Test.ks:{First + 7}"], await PatinaAsync("""
             public static class T
             {
                 public static int M()
@@ -386,7 +386,7 @@ public class DiagnosticTests
 
     [Fact]
     public async Task Moving_An_Owned_Local_Declared_Outside_A_Loop_Is_PAT012()
-        => Assert.Equal([$"PAT012 Test.keen:{First + 6}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT012 Test.ks:{First + 6}"], await PatinaAsync("""
             public static class T
             {
                 public static void M()
@@ -401,7 +401,7 @@ public class DiagnosticTests
     /// <summary>Pattern #6 (consuming builder): using the builder after a consuming call is PAT002 at the use.</summary>
     [Fact]
     public async Task Use_After_A_Consuming_Call_Is_PAT002()
-        => Assert.Equal([$"PAT002 Test.keen:{First + 12}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT002 Test.ks:{First + 12}"], await PatinaAsync("""
             public class Builder
             {
                 [Patina.ConsumesThis] public Res Build() => new Res();
@@ -422,7 +422,7 @@ public class DiagnosticTests
     /// <summary>An <c>in</c> parameter is a borrow: calling a <c>[ConsumesThis]</c> method on it is PAT028.</summary>
     [Fact]
     public async Task A_Consuming_Call_On_An_In_Parameter_Is_PAT028()
-        => Assert.Equal([$"PAT028 Test.keen:{First + 8}"], await PatinaAsync("""
+        => Assert.Equal([$"PAT028 Test.ks:{First + 8}"], await PatinaAsync("""
             public class Builder
             {
                 [Patina.ConsumesThis] public int Build() => 1;
@@ -498,7 +498,7 @@ public class DiagnosticTests
     public async Task The_Samples_Are_Quiet()
     {
         var directory = Path.Combine(RepositoryRoot(), "samples", "Keen.Samples");
-        var keen = Directory.GetFiles(directory, "*.keen").Select(p => new KeenSource(p, File.ReadAllText(p))).ToList();
+        var keen = Directory.GetFiles(directory, "*.ks").Select(p => new KeenSource(p, File.ReadAllText(p))).ToList();
         Assert.NotEmpty(keen);
         var csharp = Directory.GetFiles(directory, "*.cs").Select(File.ReadAllText).ToArray();
         var result = Keen.Lower(keen, csharp);
@@ -570,7 +570,7 @@ public class DiagnosticTests
             var violation = Assert.Single(AllocationAnalyzer.Analyze(pe, pdb).Violations);
             Assert.Equal("KS001", violation.Rule.Id);
             Assert.Equal(Severity.Warning, violation.Rule.Severity);
-            Assert.Equal("Test.keen", violation.File);
+            Assert.Equal("Test.ks", violation.File);
             Assert.Equal(8, violation.Line);
         }
     }

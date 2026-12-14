@@ -10,7 +10,7 @@ using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 namespace KeenSharp.Compiler;
 
 /// <summary>
-/// Lowers one desugared <c>.keen</c> syntax tree to plain C#, driven by the semantic model of the binding compilation.
+/// Lowers one desugared <c>.ks</c> syntax tree to plain C#, driven by the semantic model of the binding compilation.
 /// See docs/milestone2.md for the rules; in short:
 /// <list type="number">
 ///   <item><c>move x</c> becomes <c>global::Patina.Own.Move(ref x)</c>, Patina's clearing move, and <c>take this.f</c>
@@ -19,18 +19,18 @@ namespace KeenSharp.Compiler;
 ///   <item>An owned local's remaining scope is wrapped in <c>try { ... } finally { x?.Dispose(); }</c>; by-value owned
 ///   parameters get <c>[Owns]</c> and are dropped the same way at the end of the method.</item>
 ///   <item>Assigning to an owned field becomes <c>global::KeenSharp.Drop.Replace(ref f, value)</c>.</item>
-///   <item>A <c>.keen</c> class, or a <c>.keen</c> struct holding an owned field, gets <c>[Owned]</c>, <c>IDisposable</c>,
+///   <item>A <c>.ks</c> class, or a <c>.ks</c> struct holding an owned field, gets <c>[Owned]</c>, <c>IDisposable</c>,
 ///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
 ///   allocators.</item>
 ///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
 ///   consuming methods (rule 10, <c>[ConsumesThis]</c>, and <c>[ReturnsThis]</c> inferred).</item>
 /// </list>
-/// Every token copied from the source carries its <c>.keen</c> line and column (<see cref="LineAnnotationKind"/>), so
+/// Every token copied from the source carries its <c>.ks</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
 /// </summary>
 internal sealed partial class Lowerer : CSharpSyntaxRewriter
 {
-    /// <summary>Annotation on tokens: "line,column" in the <c>.keen</c> file (1-based line, 0-based column).</summary>
+    /// <summary>Annotation on tokens: "line,column" in the <c>.ks</c> file (1-based line, 0-based column).</summary>
     public const string LineAnnotationKind = "keen.line";
 
     /// <summary>Annotation on synthesized tokens that must start a line (the <c>try</c> and <c>finally</c> scaffolding).</summary>
@@ -76,7 +76,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
 
     private static SyntaxAnnotation LineAnnotation(int line, int column) => new(LineAnnotationKind, $"{line},{column}");
 
-    /// <summary>The <c>.keen</c> line (1-based) and column (0-based) of a position in the desugared text.</summary>
+    /// <summary>The <c>.ks</c> line (1-based) and column (0-based) of a position in the desugared text.</summary>
     private (int Line, int Column) Position(int desugaredPosition)
     {
         var position = _source.Original.Lines.GetLinePosition(_source.ToOriginal(desugaredPosition));
@@ -672,7 +672,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         };
     }
 
-    /// <summary>The <c>.keen</c> position a token carries, if any.</summary>
+    /// <summary>The <c>.ks</c> position a token carries, if any.</summary>
     internal static (int Line, int Column)? AnnotatedPosition(SyntaxToken token)
     {
         var data = token.GetAnnotations(LineAnnotationKind).FirstOrDefault()?.Data;
@@ -811,7 +811,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             : null;
     }
 
-    /// <summary>Owned instance fields of an owned <c>.keen</c> type lose <c>readonly</c>: dropping or taking them writes them.</summary>
+    /// <summary>Owned instance fields of an owned <c>.ks</c> type lose <c>readonly</c>: dropping or taking them writes them.</summary>
     private bool StripsReadOnly(IFieldSymbol field)
         => !field.IsStatic && !field.IsConst && _facts.IsOwnedField(field) && _facts.IsKeenOwnedType(field.ContainingType);
 
@@ -867,7 +867,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
         => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitStructDeclaration(node)!);
 
-    /// <summary>Rule 5 for an owned <c>.keen</c> class or struct: <c>[Owned]</c>, <c>IDisposable</c> and the compiler-written <c>Dispose</c>.</summary>
+    /// <summary>Rule 5 for an owned <c>.ks</c> class or struct: <c>[Owned]</c>, <c>IDisposable</c> and the compiler-written <c>Dispose</c>.</summary>
     private TypeDeclarationSyntax LowerOwnedType(TypeDeclarationSyntax node, TypeDeclarationSyntax visited)
     {
         var symbol = _model.GetDeclaredSymbol(node);
@@ -913,7 +913,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
 
     /// <summary>
     /// The compiler-written <c>Dispose</c>: owned fields dropped in reverse declaration order, then the base class's
-    /// <c>Dispose</c> when it is an owned <c>.keen</c> class too. A hand-written <c>Dispose()</c> runs first, like
+    /// <c>Dispose</c> when it is an owned <c>.ks</c> class too. A hand-written <c>Dispose()</c> runs first, like
     /// Rust's <c>Drop</c>: its body is wrapped in <c>try { ... } finally { drop fields }</c>.
     /// </summary>
     private TypeDeclarationSyntax AddOrExtendDispose(TypeDeclarationSyntax original, TypeDeclarationSyntax visited, INamedTypeSymbol symbol)

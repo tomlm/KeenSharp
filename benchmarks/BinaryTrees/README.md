@@ -19,13 +19,13 @@ programs contain no pool logic, and the one allocator added for them (`ObjectAre
 
 | Variant | Backing | How nodes are allocated | Parallelism |
 | --- | --- | --- | --- |
-| [`binarytrees.keen`](binarytrees.keen) | Managed `Arena` (or native, with `using new NativeArena()`) | Plain `new TreeNode(...)`, served by a block-scoped `using new Arena()` per tree | 4 workers, each taking every 4th tree of every depth |
+| [`binarytrees.ks`](binarytrees.ks) | Managed `Arena` (or native, with `using new NativeArena()`) | Plain `new TreeNode(...)`, served by a block-scoped `using new Arena()` per tree | 4 workers, each taking every 4th tree of every depth |
 | [`BinaryTrees.CSharpGC`](BinaryTrees.CSharpGC/Program.cs) | GC heap (plain C#) | `new TreeNode(...)` on the GC heap: the published fastest C# program, C# naot #2 | Per depth, 4 `Task.Run` tasks splitting that depth's trees (as published) |
-| [`BinaryTrees.PooledGC`](BinaryTrees.PooledGC/Program.cs) | Managed, reused | GC objects recycled by `KeenSharp.ObjectArena<TreeNode>`, one per worker, `Reset()` after every tree | As the `.keen`: 4 long-lived workers, one arena each |
-| [`BinaryTrees.NoGC`](BinaryTrees.NoGC/Program.cs) | Native | `TreeNode` lowered to an unmanaged struct handled by `TreeNode*`, allocated from `KeenSharp.Native.NativeArena` (one per worker, `Reset()` after every tree) | As the `.keen` |
+| [`BinaryTrees.PooledGC`](BinaryTrees.PooledGC/Program.cs) | Managed, reused | GC objects recycled by `KeenSharp.ObjectArena<TreeNode>`, one per worker, `Reset()` after every tree | As the `.ks`: 4 long-lived workers, one arena each |
+| [`BinaryTrees.NoGC`](BinaryTrees.NoGC/Program.cs) | Native | `TreeNode` lowered to an unmanaged struct handled by `TreeNode*`, allocated from `KeenSharp.Native.NativeArena` (one per worker, `Reset()` after every tree) | As the `.ks` |
 | [`rust/`](rust/) | n/a | Rust #5: a `bumpalo::Bump` per tree | rayon over depths and over each depth's trees |
 
-`PooledGC` and `NoGC` are the `.keen` file lowered by hand, the way the compiler should lower it for each backing:
+`PooledGC` and `NoGC` are the `.ks` file lowered by hand, the way the compiler should lower it for each backing:
 `using new Arena()` and `using new NativeArena()`. That one line is the only difference in the source; there is no
 language mode. (The project names predate dropping the verification levels.) Their comments name the Keen# construct
 each piece comes from.
@@ -38,7 +38,7 @@ each piece comes from.
   over native memory". `new TreeNode(l, r)` becomes `Allocator.New<TreeNode, NativeArena>(ref arena)` plus the constructor
   body. `NativeArena` chunks never move, so the pointers stay valid until `Reset()`. Nothing touches the GC heap
   outside setup and output.
-- **Arena hoisting.** The `.keen` puts `using new Arena()` inside the per-tree loop body, as Rust #5 makes a `Bump`
+- **Arena hoisting.** The `.ks` puts `using new Arena()` inside the per-tree loop body, as Rust #5 makes a `Bump`
   per tree. Both lowerings hoist it to one arena per worker and turn the end of the block into `Reset()`: same
   semantics (every node is freed at the closing brace), no arena setup per tree.
 - **Threads.** KeenSharp arenas are single-threaded, so no arena is shared across threads. The published C# program
@@ -83,7 +83,7 @@ Tests: `tests/BinaryTrees.Tests` runs every C# variant at n = 10 with 1, 3, 4 an
 closed form (a depth-d tree has 2^(d+1) − 1 nodes), and checks that [expected/n21.txt](expected/n21.txt) matches the
 closed form. A further test checks that the native worker allocates nothing.
 
-## What the compiler needs to compile `binarytrees.keen`
+## What the compiler needs to compile `binarytrees.ks`
 
 These are phase 3 of [milestone 2](../../docs/milestone2.md); phases 1 and 2 don't allocate owned classes from a pool
 or arena, or back them with native memory.
@@ -103,7 +103,7 @@ or arena, or back them with native memory.
    constructor's by-value parameters without `move`. Ownership checking has to follow this through recursion.
 6. **An allocator that flows into callees.** `BottomUpTree` uses plain `new` but declares no allocator. Its nodes must
    come from its caller's arena. This is design.md's open question "should a method be able to opt in to its
-   caller's allocator (`uses allocator`)?". The `.keen` uses that candidate syntax. Both lowerings pass the arena as a
+   caller's allocator (`uses allocator`)?". The `.ks` uses that candidate syntax. Both lowerings pass the arena as a
    hidden `ref` parameter. The alternative available today is an explicit `Arena` parameter with `new(arena)`.
 7. **Arena hoisting.** A block-scoped arena inside a loop lowers to one arena outside the loop, reset at each block
    exit. Otherwise every iteration would set up and tear down an arena, which costs GC allocations for the managed

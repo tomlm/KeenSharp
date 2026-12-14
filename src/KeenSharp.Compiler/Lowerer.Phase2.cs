@@ -11,7 +11,7 @@ namespace KeenSharp.Compiler;
 /// <summary>
 /// Milestone 2, phase 2 lowering rules (docs/milestone2.md):
 /// <list type="bullet">
-///   <item>Rule 6: a <c>T[]</c> declared in <c>.keen</c> code is an owned array, <c>global::KeenSharp.OwnedArray&lt;T&gt;</c>,
+///   <item>Rule 6: a <c>T[]</c> declared in <c>.ks</c> code is an owned array, <c>global::KeenSharp.OwnedArray&lt;T&gt;</c>,
 ///   or <c>OwnerArray&lt;T&gt;</c> when <c>T</c> is owned.</item>
 ///   <item>Rule 7: allocator declarations (<c>using new Pool&lt;T&gt;(...)</c>, <c>using Pool&lt;T&gt; name = ...</c>) become
 ///   owned fields or locals, dropped after everything else in their scope.</item>
@@ -478,7 +478,7 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// Whether to emit <c>[ReturnsThis]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.keen</c>
+    /// Whether to emit <c>[ReturnsThis]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.ks</c>
     /// class whose every <c>return</c> (or expression body) is <c>this</c>, returning the class, a base class or an
     /// interface of it. Not when the method already says so, or is <c>[ConsumesThis]</c> (PAT031). A struct's
     /// <c>return this</c> is a copy, not the receiver, so structs are left alone.

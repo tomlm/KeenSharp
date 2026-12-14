@@ -49,7 +49,7 @@ These don't block milestone 2; most become easier or unnecessary once the compil
 
 ## Milestone 2 onward: notes from the design update
 
-- **Front end:** Razor-style. `.keen` desugars at the token level to marker C# (`__Move`, `__Alloc`), stock
+- **Front end:** Razor-style. `.ks` desugars at the token level to marker C# (`__Move`, `__Alloc`), stock
   Roslyn binds and emits, and `#line` maps everything back. No Roslyn fork unless diagnostics demand one.
 - **Patina:** the ownership checker runs on the desugared C#, so milestone 1's Patina work (strict mode,
   allocator rules) carries straight into milestone 2.
@@ -60,8 +60,8 @@ These don't block milestone 2; most become easier or unnecessary once the compil
 ## Sample: binary-trees (Dec 2026)
 
 [benchmarks/BinaryTrees](../benchmarks/BinaryTrees/README.md) is the Benchmarks Game's binary-trees in four forms. The
-first is the target Keen# program, `binarytrees.keen`, which doesn't compile yet. The others are the published fastest
-C# program (the GC baseline), and the `.keen` file lowered by hand for the managed backing (`using new Arena()`,
+first is the target Keen# program, `binarytrees.ks`, which doesn't compile yet. The others are the published fastest
+C# program (the GC baseline), and the `.ks` file lowered by hand for the managed backing (`using new Arena()`,
 project `BinaryTrees.PooledGC`) and the native one (`using new NativeArena()`, project `BinaryTrees.NoGC`). Both make
 no GC allocations after warm-up. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and
 tabulates time, CPU, peak working set and GC counts. KeenSharp.Core gained `ObjectArena<T>`, a typed arena of reusable
@@ -69,7 +69,7 @@ objects, which is the managed lowering target for owned classes from an arena.
 
 Follow-ups:
 
-1. **Compiler features for `binarytrees.keen`**: milestone 2, phase 3 (the README lists them in detail). They
+1. **Compiler features for `binarytrees.ks`**: milestone 2, phase 3 (the README lists them in detail). They
    include owned classes allocated from a scope allocator, constructors run on allocator memory, owned
    self-referential fields, drop elision for arena values, arena hoisting out of loops, and the native
    class-to-struct lowering. They also need an answer to design.md's open question on a callee using its caller's
@@ -114,6 +114,9 @@ Follow-ups:
    optional `KeenSharp.Analyzers.Allocations`, which warns about GC allocations in members and types marked
    `[AllocationFree]` and is turned on per project with `<KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>`.
    KS006 and the level checks are gone. Ownership checking (Patina strict, as errors) is unchanged.
+8. **Source extension** (Dec 15, 2026): the source extension is `.ks` (was `.keen`); the `KS` prefix matches the
+   allocation rules. Note: `.ks` is also used by Red Hat Kickstart files and some Java keystores, so editors may
+   mislabel it until a Keen# grammar exists.
 
 ## Housekeeping
 

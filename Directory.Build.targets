@@ -15,16 +15,16 @@
 
   <!--
     In-repo projects get what the KeenSharp packages will give them, built from this repo: Patina in strict mode and,
-    for .keen files, the Keen# compiler. That turns on for every project with .keen files, for a project that sets
+    for .ks files, the Keen# compiler. That turns on for every project with .ks files, for a project that sets
     <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>, and for one that sets <KeenSharpTooling>true</KeenSharpTooling>
-    (strict Patina without .keen files or the allocation check, as KeenSharp.Core and KeenSharp.Native do).
+    (strict Patina without .ks files or the allocation check, as KeenSharp.Core and KeenSharp.Native do).
 
     <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations> also references KeenSharp.Annotations (for [AllocationFree])
     and runs keensharp-allocations after every build: allocations in [AllocationFree] code are build warnings.
   -->
-  <!-- The project's .keen files, relative to it, outside bin\ and obj\ (a test's scratch projects live under bin\). -->
+  <!-- The project's .ks files, relative to it, outside bin\ and obj\ (a test's scratch projects live under bin\). -->
   <PropertyGroup>
-    <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.keen', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
+    <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.ks', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$(_KeenSharpInRepoKeenFiles.Replace('$(MSBuildProjectDirectory)', ''))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$([System.Text.RegularExpressions.Regex]::Replace('$(_KeenSharpInRepoKeenFiles)', '(?&lt;=^|;)[\\/](bin|obj)[\\/][^;]*', '').Trim(';'))</_KeenSharpInRepoKeenFiles>
     <KeenSharpTooling Condition="'$(KeenSharpTooling)' == '' and ('$(_KeenSharpInRepoKeenFiles)' != '' or '$(KeenSharpCheckAllocations)' == 'true')">true</KeenSharpTooling>
@@ -35,7 +35,7 @@
     <KeenSharpCompilerPath>$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\bin\$(Configuration)\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
 
-  <!-- A project with .keen files also builds the Keen# compiler from this repo first (keensharp, run out of process). -->
+  <!-- A project with .ks files also builds the Keen# compiler from this repo first (keensharp, run out of process). -->
   <ItemGroup Condition="'$(KeenSharpTooling)' == 'true' and '$(_KeenSharpInRepoKeenFiles)' != ''">
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\KeenSharp.Compiler.Cli.csproj"
                       ReferenceOutputAssembly="false"

@@ -4,7 +4,7 @@ namespace KeenSharp.Compiler;
 
 /// <summary>
 /// Keen#-specific diagnostics. Ownership errors (use after move, leaks, implicit copies) are not here: Patina reports
-/// them on the lowered code, and <c>#line</c> puts them on <c>.keen</c> lines.
+/// them on the lowered code, and <c>#line</c> puts them on <c>.ks</c> lines.
 /// </summary>
 public static class KeenDiagnostics
 {

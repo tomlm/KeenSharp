@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    binary-trees with managed Arena/ObjectArena backing: binarytrees.keen lowered by hand the way the Keen# compiler
+    binary-trees with managed Arena/ObjectArena backing: binarytrees.ks lowered by hand the way the Keen# compiler
     should lower it with the managed backing. Nodes are ordinary GC objects recycled by KeenSharp.Core's
     ObjectArena<TreeNode>, one arena per worker, reset after every tree. Strict Patina, and the opt-in allocation check
     of [assembly: AllocationFree] after every build.
@@ -19,7 +19,7 @@
 
   <ItemGroup>
     <!-- The Keen# source this project is lowered from. It doesn't compile yet; shown here, never built. -->
-    <None Include="..\binarytrees.keen" Link="binarytrees.keen" />
+    <None Include="..\binarytrees.ks" Link="binarytrees.ks" />
   </ItemGroup>
 
 </Project>

@@ -2,7 +2,7 @@
 
   <!--
     KeenSharp build integration:
-      - .keen files are lowered to C# before CoreCompile (KeenSharpCompile, below).
+      - .ks files are lowered to C# before CoreCompile (KeenSharpCompile, below).
       - PatinaStrict=true: Patina's ownership warnings become errors (Patina.NET 1.1+).
       - Optionally, with <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>, keensharp-allocations checks the
         compiled assembly after CoreCompile: every allocation in code marked [AllocationFree] (KeenSharp.Annotations)
@@ -47,28 +47,28 @@
   </Target>
 
   <!--
-    Keen# source. Every .keen file in the project is a KeenCompile item. Before CoreCompile, keensharp lowers them all,
-    together, to C#: $(IntermediateOutputPath)keen\<name>.keen.cs, one per .keen file, with #line directives that point
-    back at the .keen source. The lowered files join Compile, so Csc, Patina and the allocation check run on them, and their
-    diagnostics (and the debugger) land on .keen lines. .keen and .cs files share the project and see each other's types.
+    Keen# source. Every .ks file in the project is a KeenCompile item. Before CoreCompile, keensharp lowers them all,
+    together, to C#: $(IntermediateOutputPath)keen\<name>.ks.cs, one per .ks file, with #line directives that point
+    back at the .ks source. The lowered files join Compile, so Csc, Patina and the allocation check run on them, and their
+    diagnostics (and the debugger) land on .ks lines. .ks and .cs files share the project and see each other's types.
 
-    The output files are named .keen.cs, not .g.cs: Roslyn treats .g.cs files as generated code, which analyzers that
+    The output files are named .ks.cs, not .g.cs: Roslyn treats .g.cs files as generated code, which analyzers that
     skip generated code (Patina) would never check.
 
     Properties:
-      EnableDefaultKeenCompileItems=false   don't include **/*.keen automatically; list KeenCompile items yourself.
+      EnableDefaultKeenCompileItems=false   don't include **/*.ks automatically; list KeenCompile items yourself.
       KeenSharpCompilerPath                 path to keensharp.dll (defaults to the package's tools folder).
 
     keensharp gets the project's references (@(ReferencePath)), its other Compile items, LangVersion, DefineConstants,
-    Nullable and AllowUnsafeBlocks. Keen# errors (KEEN0xx) print in MSBuild's canonical format at .keen locations and
-    fail the build. The step is incremental: it reruns when a .keen file, a C# file, a reference or an option changes.
+    Nullable and AllowUnsafeBlocks. Keen# errors (KEEN0xx) print in MSBuild's canonical format at .ks locations and
+    fail the build. The step is incremental: it reruns when a .ks file, a C# file, a reference or an option changes.
   -->
   <PropertyGroup>
     <KeenSharpCompilerPath Condition="'$(KeenSharpCompilerPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(EnableDefaultItems)' != 'false' and '$(EnableDefaultKeenCompileItems)' != 'false'">
-    <KeenCompile Include="**\*.keen" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
+    <KeenCompile Include="**\*.ks" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -85,7 +85,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <_KeenSharpOutput Include="@(KeenCompile->'$(_KeenSharpOutDir)%(Filename).keen.cs')" />
+      <_KeenSharpOutput Include="@(KeenCompile->'$(_KeenSharpOutDir)%(Filename).ks.cs')" />
       <_KeenSharpCSharp Include="@(Compile)" Exclude="@(_KeenSharpOutput)" />
       <_KeenSharpArgs Include="compile;--out;$(_KeenSharpOutDir);--refs-file;$(_KeenSharpCompileRefsFile);--cs-file;$(_KeenSharpCSharpFile)" />
       <_KeenSharpArgs Include="--lang-version;$(LangVersion)" Condition="'$(LangVersion)' != ''" />

@@ -10,19 +10,19 @@ using Microsoft.CodeAnalysis.Text;
 namespace KeenSharp.Compiler.Cli;
 
 /// <summary>
-/// keensharp: lowers <c>.keen</c> files to C# for the build, and prints Keen# diagnostics in MSBuild format.
+/// keensharp: lowers <c>.ks</c> files to C# for the build, and prints Keen# diagnostics in MSBuild format.
 /// Exit codes: 0 success, 1 Keen# errors, 2 bad usage or an unreadable file.
 /// </summary>
 internal static class Program
 {
     private const string Usage = """
-        Usage: keensharp compile [options] <file.keen>...
+        Usage: keensharp compile [options] <file.ks>...
 
-        Lowers .keen files to C#: one <name>.keen.cs per file in the output directory, with #line directives that map
-        the code back to the .keen source. Keen# errors are printed as "file(line,col): error KEEN0xx: message".
+        Lowers .ks files to C#: one <name>.ks.cs per file in the output directory, with #line directives that map
+        the code back to the .ks source. Keen# errors are printed as "file(line,col): error KEEN0xx: message".
 
         Options:
-          --out <dir>              Where to write the .keen.cs files (required).
+          --out <dir>              Where to write the .ks.cs files (required).
           --ref <path>             A referenced assembly (repeatable).
           --refs-file <path>       A file listing referenced assemblies, one per line.
           --cs <path>              Another C# file of the project, for binding (repeatable).
@@ -130,13 +130,13 @@ internal static class Program
 
         if (outDir is null || inputs.Count == 0)
         {
-            return Fail("'compile' needs --out <dir> and at least one .keen file.");
+            return Fail("'compile' needs --out <dir> and at least one .ks file.");
         }
 
         var duplicate = inputs.GroupBy(KeenOutput.OutputFileName, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
         {
-            return Fail($"{string.Join(" and ", duplicate)} would both be lowered to '{duplicate.Key}'. Rename one: .keen file names must be unique in a project.");
+            return Fail($"{string.Join(" and ", duplicate)} would both be lowered to '{duplicate.Key}'. Rename one: .ks file names must be unique in a project.");
         }
 
         var parseOptions = new CSharpParseOptions(langVersion, preprocessorSymbols: defines);
@@ -181,7 +181,7 @@ internal static class Program
         return result.HasErrors ? 1 : 0;
     }
 
-    /// <summary>MSBuild's canonical format, so the build turns the line into an error at the .keen location.</summary>
+    /// <summary>MSBuild's canonical format, so the build turns the line into an error at the .ks location.</summary>
     private static string Format(Diagnostic diagnostic)
     {
         var severity = diagnostic.Severity switch

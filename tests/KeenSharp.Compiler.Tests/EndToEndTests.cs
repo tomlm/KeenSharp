@@ -22,12 +22,12 @@ public class EndToEndTests
     public void Cli_Writes_The_Lowered_File()
     {
         var directory = NewDirectory();
-        var keen = Path.Combine(directory, "App.keen");
+        var keen = Path.Combine(directory, "App.ks");
         File.WriteAllText(keen, "public class Res { }\npublic static class P { public static void M() { var r = new Res(); } }\n");
         var (exit, output) = RunCli(directory, keen);
 
         Assert.True(exit == 0, output);
-        var lowered = File.ReadAllText(Path.Combine(directory, "out", "App.keen.cs"));
+        var lowered = File.ReadAllText(Path.Combine(directory, "out", "App.ks.cs"));
         Assert.Contains($"#line 2 \"{keen}\"", lowered);
         Assert.Contains("r?.Dispose();", lowered);
     }
@@ -36,14 +36,14 @@ public class EndToEndTests
     public void Cli_Prints_Errors_In_MSBuild_Format_And_Writes_Nothing()
     {
         var directory = NewDirectory();
-        var keen = Path.Combine(directory, "Bad.keen");
+        var keen = Path.Combine(directory, "Bad.ks");
         const string Line4 = "    public static void M() { var r = new Res(); var s = take r; }";
         File.WriteAllText(keen, "public class Res { }\npublic static class P\n{\n" + Line4 + "\n}\n");
         var (exit, output) = RunCli(directory, keen);
 
         Assert.Equal(1, exit);
         Assert.Contains($"{keen}(4,{Line4.IndexOf("take", StringComparison.Ordinal) + 1}): error KEEN002: 'take' moves a value out of a field, but 'r' is a local.", output);
-        Assert.False(File.Exists(Path.Combine(directory, "out", "Bad.keen.cs")));
+        Assert.False(File.Exists(Path.Combine(directory, "out", "Bad.ks.cs")));
     }
 
     [Fact]
@@ -52,8 +52,8 @@ public class EndToEndTests
         var directory = NewDirectory();
         Directory.CreateDirectory(Path.Combine(directory, "a"));
         Directory.CreateDirectory(Path.Combine(directory, "b"));
-        var first = Path.Combine(directory, "a", "Same.keen");
-        var second = Path.Combine(directory, "b", "Same.keen");
+        var first = Path.Combine(directory, "a", "Same.ks");
+        var second = Path.Combine(directory, "b", "Same.ks");
         File.WriteAllText(first, "class A { }");
         File.WriteAllText(second, "class B { }");
         var (exit, output) = RunCli(directory, first, second);
@@ -63,8 +63,8 @@ public class EndToEndTests
     }
 
     /// <summary>
-    /// A project with a .keen file, built with <c>dotnet build</c> through the repo's targets (as samples/Keen.Samples is):
-    /// it builds, passes the opt-in allocation check, and runs; then a use after move fails the build with Patina's PAT002 at the .keen line; then a
+    /// A project with a .ks file, built with <c>dotnet build</c> through the repo's targets (as samples/Keen.Samples is):
+    /// it builds, passes the opt-in allocation check, and runs; then a use after move fails the build with Patina's PAT002 at the .ks line; then a
     /// KEEN error does too. Each step rebuilds incrementally.
     /// </summary>
     [Fact]
@@ -86,7 +86,7 @@ public class EndToEndTests
             </Project>
             """);
         File.WriteAllText(Path.Combine(directory, "AssemblyInfo.cs"), "[assembly: KeenSharp.AllocationFree]\n");
-        var keen = Path.Combine(directory, "App.keen");
+        var keen = Path.Combine(directory, "App.ks");
         const string App = """
             using System;
             using KeenSharp;

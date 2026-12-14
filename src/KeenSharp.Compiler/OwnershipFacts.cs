@@ -9,12 +9,12 @@ namespace KeenSharp.Compiler;
 /// <summary>
 /// Which types and variables are owned in milestone 2:
 /// <list type="bullet">
-///   <item>Types: classes declared in <c>.keen</c> files; <c>.keen</c> structs holding an owned field (or an allocator);
+///   <item>Types: classes declared in <c>.ks</c> files; <c>.ks</c> structs holding an owned field (or an allocator);
 ///   and types carrying Patina's <c>[Owned]</c> (directly, or on a base type or interface) that are disposable, such as
 ///   <c>KeenSharp.Lease&lt;T&gt;</c>, <c>KeenSharp.Pool&lt;T&gt;</c> and <c>KeenSharp.Arena</c>.</item>
-///   <item>Owned arrays: a <c>T[]</c> declared in <c>.keen</c> code (a field, parameter, return type or property), and
+///   <item>Owned arrays: a <c>T[]</c> declared in <c>.ks</c> code (a field, parameter, return type or property), and
 ///   a local holding a <c>new T[n]</c>. They lower to <c>KeenSharp.OwnedArray&lt;T&gt;</c> or <c>OwnerArray&lt;T&gt;</c>.</item>
-///   <item>Disposable values the code created: a <c>.keen</c> local or field of an <see cref="System.IDisposable"/> type
+///   <item>Disposable values the code created: a <c>.ks</c> local or field of an <see cref="System.IDisposable"/> type
 ///   (a BCL type, <c>IMemoryOwner&lt;T&gt;</c>) holding a value from <c>new</c> or a call. Parameters of such types
 ///   borrow.</item>
 /// </list>
@@ -33,12 +33,12 @@ internal sealed class OwnershipFacts
         _compilation = compilation;
     }
 
-    /// <summary>Whether <paramref name="symbol"/> is declared in a <c>.keen</c> file.</summary>
+    /// <summary>Whether <paramref name="symbol"/> is declared in a <c>.ks</c> file.</summary>
     public bool IsDeclaredInKeen(ISymbol symbol)
         => symbol.DeclaringSyntaxReferences.Any(r => _keenTrees.Contains(r.SyntaxTree));
 
     /// <summary>
-    /// A class written in a <c>.keen</c> file that the compiler makes owned: not static, not a record, not an
+    /// A class written in a <c>.ks</c> file that the compiler makes owned: not static, not a record, not an
     /// exception or attribute.
     /// </summary>
     public bool IsKeenClass(ITypeSymbol? type)
@@ -47,7 +47,7 @@ internal sealed class OwnershipFacts
             && !DerivesFrom(named, "System.Exception")
             && !DerivesFrom(named, "System.Attribute");
 
-    /// <summary>A struct written in a <c>.keen</c> file that holds an owned field or an allocator: move-only, dropped.</summary>
+    /// <summary>A struct written in a <c>.ks</c> file that holds an owned field or an allocator: move-only, dropped.</summary>
     public bool IsKeenOwnedStruct(ITypeSymbol? type)
     {
         if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct, IsRefLikeType: false, IsRecord: false } named || !IsDeclaredInKeen(named))
@@ -72,7 +72,7 @@ internal sealed class OwnershipFacts
         return owned;
     }
 
-    /// <summary>A <c>.keen</c> type that gets a compiler-written <c>Dispose</c>: an owned class or an owned struct.</summary>
+    /// <summary>A <c>.ks</c> type that gets a compiler-written <c>Dispose</c>: an owned class or an owned struct.</summary>
     public bool IsKeenOwnedType(ITypeSymbol? type) => IsKeenClass(type) || IsKeenOwnedStruct(type);
 
     /// <summary>Whether values of <paramref name="type"/> are owned: move-only and dropped at scope end.</summary>
@@ -109,7 +109,7 @@ internal sealed class OwnershipFacts
     // -----------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// An instance field of a <c>.keen</c> type that holds an owned value: an owned type, an owned array, an allocator,
+    /// An instance field of a <c>.ks</c> type that holds an owned value: an owned type, an owned array, an allocator,
     /// or a disposable value the type's code creates.
     /// </summary>
     public bool IsOwnedField(IFieldSymbol field)
@@ -177,7 +177,7 @@ internal sealed class OwnershipFacts
     // -----------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Whether <paramref name="symbol"/> (a field, parameter, method or property declared in <c>.keen</c> code) has an
+    /// Whether <paramref name="symbol"/> (a field, parameter, method or property declared in <c>.ks</c> code) has an
     /// owned array type: a rank-1 <c>T[]</c> written in the declaration. Not owned arrays: <c>params</c> parameters,
     /// <c>Main</c>'s arguments, static fields, and a field initialized with a GC array (<c>{ 1, 2 }</c>).
     /// Locals are decided by <see cref="IsOwnedArrayLocal"/>.
@@ -387,7 +387,7 @@ internal sealed class OwnershipFacts
 
     /// <summary>
     /// Whether passing an argument to <paramref name="parameter"/> hands ownership over: a by-value parameter marked
-    /// Patina <c>[Owns]</c>, or an owned parameter declared in a <c>.keen</c> method (the lowering marks it <c>[Owns]</c>).
+    /// Patina <c>[Owns]</c>, or an owned parameter declared in a <c>.ks</c> method (the lowering marks it <c>[Owns]</c>).
     /// </summary>
     public bool TakesOwnership(IParameterSymbol parameter)
     {
@@ -401,7 +401,7 @@ internal sealed class OwnershipFacts
 
     /// <summary>
     /// A by-value parameter of an owned type or an owned array, declared on a method, constructor or local function in
-    /// a <c>.keen</c> file. The callee owns it: it is marked <c>[Owns]</c> and dropped when the method returns.
+    /// a <c>.ks</c> file. The callee owns it: it is marked <c>[Owns]</c> and dropped when the method returns.
     /// </summary>
     public bool IsOwnedKeenParameter(IParameterSymbol parameter)
         => parameter.RefKind == RefKind.None

@@ -3,7 +3,7 @@
 // are plain methods that return 'this'; the compiler marks them [ReturnsThis], so the result carries the receiver's
 // ownership: on a temporary ('new RequestBuilder().Url(...)') the chain owns the builder and hands it to Build, and on
 // a variable ('b.Url(...)') it is only a borrow of 'b'. The call site needs no 'move': after 'var r = b.Build();',
-// using 'b' is an error (Patina's PAT002, at the .keen line), so the reuse bug the C# version allows can't compile.
+// using 'b' is an error (Patina's PAT002, at the .ks line), so the reuse bug the C# version allows can't compile.
 using System;
 using KeenSharp;
 using Patina;
