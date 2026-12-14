@@ -39,6 +39,18 @@ public class DebugGuardTests
         var inner = Assert.IsType<InvalidOperationException>(error.InnerException);
         Assert.Contains("1 lease(s) still out", inner.Message);
     }
+
+    [Fact]
+    public void Returned_Buffers_Are_Poisoned()
+    {
+        var poolType = s_guarded.Value.GetType("KeenSharp.Pool`1", throwOnError: true)!.MakeGenericType(typeof(byte));
+        var leaseType = s_guarded.Value.GetType("KeenSharp.Lease`1", throwOnError: true)!.MakeGenericType(typeof(byte));
+        var pool = Activator.CreateInstance(poolType, 1, 4)!;
+        var lease = poolType.GetMethod("New")!.Invoke(pool, null)!;
+        var memory = (Memory<byte>)leaseType.GetProperty("Memory")!.GetValue(lease)!;
+        leaseType.GetMethod("Dispose")!.Invoke(lease, null);
+        Assert.All(memory.ToArray(), value => Assert.Equal(DebugGuards.PoisonByte, value));
+    }
 }
 
 internal static class GuardsOff

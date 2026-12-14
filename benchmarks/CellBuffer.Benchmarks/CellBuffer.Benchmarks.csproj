@@ -15,6 +15,7 @@
     <ProjectReference Include="..\..\spike\CellBuffer.Baseline\CellBuffer.Baseline.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.NoGC\CellBuffer.NoGC.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.Pooled\CellBuffer.Pooled.csproj" />
+    <ProjectReference Include="..\..\spike\CellBuffer.NativePooled\CellBuffer.NativePooled.csproj" />
   </ItemGroup>
 
 </Project>

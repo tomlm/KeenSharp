@@ -6,8 +6,8 @@
     <IsPackable>true</IsPackable>
     <PackageId>KeenSharp.Annotations</PackageId>
     <Title>KeenSharp Annotations</Title>
-    <Description>Attributes for zero-GC .NET code: [assembly: NoGC] marks an assembly whose code makes no GC allocations, checked by the KeenSharp IL verifier, and [AllowGC] marks the explicit exceptions.</Description>
-    <PackageTags>nogc;gc;allocation;zero-allocation;keensharp</PackageTags>
+    <Description>Attributes for memory-efficient .NET code, checked by the KeenSharp IL verifier: [assembly: PooledGC] marks an assembly that allocates nothing new in steady state outside recognized pools, [assembly: NoGC] one that makes no GC allocations at all, and [AllowGC] marks the explicit exceptions.</Description>
+    <PackageTags>nogc;pooledgc;gc;allocation;zero-allocation;pooling;keensharp</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

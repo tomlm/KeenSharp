@@ -5,7 +5,7 @@ using CellBuffer.Tests.Infrastructure;
 namespace CellBuffer.Tests;
 
 /// <summary>
-/// Runs seeded random operation sequences against both buffers and compares their entire observable state after
+/// Runs seeded random operation sequences against the baseline and each rewrite and compares their entire observable state after
 /// every step. The baseline is the oracle: any difference is a bug in the rewrite.
 /// </summary>
 public class DifferentialTests
@@ -56,10 +56,10 @@ public class DifferentialTests
             Assert.Fail($"Diverged after {log.Count - 1} operations. Last: {string.Join("; ", recent)}\n--- baseline\n{want}--- {actual.Name}\n{got}");
         }
 
-        // The pooled rewrite holds exactly one lease per line: anything else is a leaked or double-returned slot.
-        if (actual is PooledBuffer pooled && pooled.LeasesInUse != pooled.Length)
+        // The pooled rewrites hold exactly one lease per line: anything else is a leaked or double-returned buffer.
+        if (actual is IPooledBuffer pooled && pooled.LeasesInUse != pooled.Length)
         {
-            Assert.Fail($"{pooled.LeasesInUse} leases out for {pooled.Length} lines after {log.Count - 1} operations. Last: {string.Join("; ", recent)}");
+            Assert.Fail($"{actual.Name}: {pooled.LeasesInUse} leases out for {pooled.Length} lines after {log.Count - 1} operations. Last: {string.Join("; ", recent)}");
         }
     }
 

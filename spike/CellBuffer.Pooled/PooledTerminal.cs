@@ -1,5 +1,5 @@
 using System;
-using System.Runtime.InteropServices;
+using System.Buffers;
 using System.Threading;
 using KeenSharp;
 using Patina;
@@ -8,21 +8,39 @@ namespace CellBuffer.Pooled;
 
 /// <summary>
 /// The terminal's screen plus scrollback in the baseline's shape (a ring of lines), with every line a
-/// <see cref="Lease{T}"/> from a <see cref="Pool{T}"/> instead of a GC object.
+/// <see cref="Lease{T}"/> from KeenSharp.Core's managed <see cref="Pool{T}"/> (over <see cref="ArrayPool{T}"/>) instead of
+/// a new GC object.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is what KeenSharp lowers this to:
+/// This is what KeenSharp lowers this to, with the default (managed) backing:
 /// </para>
 /// <code>
 /// class Line { BufferCell[cols] cells; bool wrapped; ... }
 /// class TerminalBuffer { using new Pool&lt;Line&gt;(capacity, cols); Ring&lt;Line&gt; lines; ... }
 /// </code>
 /// <para>
-/// Where the baseline writes <c>new BufferLine(cols)</c>, this calls <c>pool.New()</c>. Where the baseline lets a line go to
-/// the GC, this disposes the lease, which returns the slot. A full-screen scroll at capacity reuses the evicted line,
-/// as the baseline does. Slots have a fixed length, so a resize past the slot width takes every line from a new pool:
-/// the equivalent of the baseline allocating a new array per line.
+/// Where the baseline writes <c>new BufferLine(cols)</c>, this calls <c>pool.New()</c>. Where the baseline lets a line go
+/// to the GC, this disposes the lease, which returns the array to the pool. A full-screen scroll at capacity reuses the
+/// evicted line, as the baseline does. Buffers have a fixed length and may be longer than lines, so only a resize past
+/// the buffer length (or past the pool's capacity) takes every line from a new pool: the equivalent of the baseline
+/// allocating a new array per line.
+/// </para>
+/// <para>
+/// <b>Against CellBuffer.NativePooled.</b> The logic is line for line the same as <c>NativePooledTerminal</c>; what
+/// differs is where the line entries live. A managed <see cref="Lease{T}"/> holds an array reference, and the GC can't
+/// see references stored in native memory, so the ring is a managed <c>Line[]</c> (rented from
+/// <see cref="ArrayPool{T}.Shared"/>, so a resize that changes its size reuses arrays) indexed by <c>ref</c>, where the
+/// native variant uses a <c>NativeMemory</c> block indexed by pointer. In Keen# that choice belongs to the compiler,
+/// and swapping backings is the one-line change to the <c>using</c> declaration. In hand-written C# it is not: about 80
+/// of the ~580 lines differ. Some 60 are pointer syntax turned into <c>ref</c> syntax (<c>line-&gt;X</c> to
+/// <c>line.X</c>, <c>Line*</c> parameters to <c>ref Line</c>); the rest are the pool and lease types, renting and
+/// returning the ring, and two <c>Own.Escape</c> calls where a lease is stored in a ring entry (Patina does not track
+/// owners inside array elements; it doesn't see through the native variant's pointers either).
+/// </para>
+/// <para>
+/// <c>[assembly: PooledGC]</c>: after warm-up, no operation makes a GC allocation. Creating the terminal, and a resize
+/// that needs a new pool, allocate the pool's bookkeeping once.
 /// </para>
 /// </remarks>
 [Owned]
@@ -34,8 +52,9 @@ public unsafe struct PooledTerminal : IDisposable
     [Owns]
     private Pool<BufferCell> _pool;
 
+    // The ring of line entries, rented from ArrayPool<Line>.Shared so a resize that changes its size reuses arrays.
     [Owns]
-    private Line* _lines;
+    private Line[]? _lines;
 
     private int _capacity;
     private int _start;
@@ -65,7 +84,7 @@ public unsafe struct PooledTerminal : IDisposable
         _capacity = rows + scrollback;
         _width = cols;
         _pool = new Pool<BufferCell>(_capacity, cols);
-        _lines = (Line*)NativeMemory.AllocZeroed((nuint)_capacity, (nuint)sizeof(Line));
+        _lines = RentRing(_capacity);
         Interlocked.Increment(ref s_live);
 
         for (var i = 0; i < rows; i++)
@@ -77,7 +96,7 @@ public unsafe struct PooledTerminal : IDisposable
     /// <summary>Terminals created and not yet disposed, across the process; for leak checks in tests.</summary>
     public static int LiveCount => Volatile.Read(ref s_live);
 
-    public readonly bool IsAllocated => _lines != null;
+    public readonly bool IsAllocated => _lines is not null;
 
     /// <summary>The attributes blank lines and erased cells get.</summary>
     public AttributeData EraseAttributes;
@@ -103,9 +122,9 @@ public unsafe struct PooledTerminal : IDisposable
         set => _yDisp = Math.Clamp(value, 0, _yBase);
     }
 
-    public readonly Span<BufferCell> GetLine(int y) => Cells(LineAt(y));
+    public readonly Span<BufferCell> GetLine(int y) => Cells(ref LineAt(y));
 
-    public readonly bool IsWrapped(int y) => LineAt(y)->IsWrapped;
+    public readonly bool IsWrapped(int y) => LineAt(y).IsWrapped;
 
     public readonly int WriteText(int y, Span<char> destination, bool trimRight = false)
     {
@@ -155,7 +174,7 @@ public unsafe struct PooledTerminal : IDisposable
                 {
                     // The baseline's recycling: the evicted line becomes the new bottom line.
                     _start = _start + 1 == _capacity ? 0 : _start + 1;
-                    Reset(LineAt(_length - 1), BlankFill(), isWrapped);
+                    Reset(ref LineAt(_length - 1), BlankFill(), isWrapped);
                     _trimmedLines++;
                 }
                 else
@@ -173,10 +192,10 @@ public unsafe struct PooledTerminal : IDisposable
                 // bottom. Dropping returns its lease; the new line takes one.
                 var top = _yBase + _scrollTop;
                 var bottom = _yBase + _scrollBottom;
-                LineAt(top)->Cells.Dispose();
+                LineAt(top).Cells.Dispose();
                 for (var line = top; line < bottom; line++)
-                    *LineAt(line) = *LineAt(line + 1);
-                NewLine(LineAt(bottom), BlankFill(), isWrapped);
+                    LineAt(line) = LineAt(line + 1);
+                NewLine(ref LineAt(bottom), BlankFill(), isWrapped);
             }
         }
     }
@@ -187,10 +206,10 @@ public unsafe struct PooledTerminal : IDisposable
         {
             var top = _yBase + _scrollTop;
             var bottom = _yBase + _scrollBottom;
-            LineAt(bottom)->Cells.Dispose();
+            LineAt(bottom).Cells.Dispose();
             for (var line = bottom; line > top; line--)
-                *LineAt(line) = *LineAt(line - 1);
-            NewLine(LineAt(top), BlankFill(), isWrapped: false);
+                LineAt(line) = LineAt(line - 1);
+            NewLine(ref LineAt(top), BlankFill(), isWrapped: false);
         }
     }
 
@@ -244,7 +263,7 @@ public unsafe struct PooledTerminal : IDisposable
             while (_length > _yBase + keepRows)
             {
                 var belowCursor = _length > _yBase + _y + 1;
-                if (belowCursor && !HasSnapshotContent(LineAt(_length - 1)))
+                if (belowCursor && !HasSnapshotContent(ref LineAt(_length - 1)))
                 {
                     Pop();
                 }
@@ -292,7 +311,7 @@ public unsafe struct PooledTerminal : IDisposable
             {
                 var wasFollowingBottom = _yDisp == _yBase;
                 for (var i = 0; i < amountToTrim; i++)
-                    LineAt(i)->Cells.Dispose();
+                    LineAt(i).Cells.Dispose();
                 _start = (_start + amountToTrim) % _capacity;
                 _length -= amountToTrim;
                 _trimmedLines += amountToTrim;
@@ -331,9 +350,9 @@ public unsafe struct PooledTerminal : IDisposable
             }
 
             var count = Math.Min(ascii.Length, _cols - _x);
-            var line = LineAt(_yBase + _y);
+            ref var line = ref LineAt(_yBase + _y);
             // count is within both the line and the text, so the loop needs no bounds checks.
-            fixed (BufferCell* start = line->Cells.Span.Slice(_x, count))
+            fixed (BufferCell* start = line.Cells.Span.Slice(_x, count))
             fixed (byte* text = ascii)
             {
                 var cell = start;
@@ -345,7 +364,7 @@ public unsafe struct PooledTerminal : IDisposable
                 }
             }
 
-            line->Version++;
+            line.Version++;
             _x += count;
             ascii = ascii[count..];
         }
@@ -356,12 +375,12 @@ public unsafe struct PooledTerminal : IDisposable
         if (x < 0 || x >= _width)
             return;
 
-        var line = LineAt(_yBase + y);
+        ref var line = ref LineAt(_yBase + y);
         if (cell.Width == 2)
-            line->HasWideCells = true;
+            line.HasWideCells = true;
 
-        Cells(line)[x] = cell;
-        line->Version++;
+        Cells(ref line)[x] = cell;
+        line.Version++;
     }
 
     public void LineFeed(bool isWrapped = false)
@@ -374,24 +393,24 @@ public unsafe struct PooledTerminal : IDisposable
         {
             _y++;
             if (isWrapped)
-                LineAt(_yBase + _y)->IsWrapped = true;
+                LineAt(_yBase + _y).IsWrapped = true;
         }
     }
 
     public void EraseInLine(int mode)
     {
-        var line = LineAt(_yBase + _y);
+        ref var line = ref LineAt(_yBase + _y);
         var x = Math.Min(_x, _cols - 1);
         switch (mode)
         {
             case 0:
-                Fill(line, BlankFill(), x, _cols);
+                Fill(ref line, BlankFill(), x, _cols);
                 break;
             case 1:
-                Fill(line, BlankFill(), 0, x + 1);
+                Fill(ref line, BlankFill(), 0, x + 1);
                 break;
             case 2:
-                Fill(line, BlankFill(), 0, _cols);
+                Fill(ref line, BlankFill(), 0, _cols);
                 break;
         }
     }
@@ -403,16 +422,16 @@ public unsafe struct PooledTerminal : IDisposable
             case 0:
                 EraseInLine(0);
                 for (var row = _y + 1; row < _rows; row++)
-                    Fill(LineAt(_yBase + row), BlankFill(), 0, _width);
+                    Fill(ref LineAt(_yBase + row), BlankFill(), 0, _width);
                 break;
             case 1:
                 for (var row = 0; row < _y; row++)
-                    Fill(LineAt(_yBase + row), BlankFill(), 0, _width);
+                    Fill(ref LineAt(_yBase + row), BlankFill(), 0, _width);
                 EraseInLine(1);
                 break;
             case 2:
                 for (var row = 0; row < _rows; row++)
-                    Fill(LineAt(_yBase + row), BlankFill(), 0, _width);
+                    Fill(ref LineAt(_yBase + row), BlankFill(), 0, _width);
                 break;
         }
     }
@@ -420,14 +439,15 @@ public unsafe struct PooledTerminal : IDisposable
     /// <summary>Returns every line's lease, then frees the ring and the pool. Safe to call twice.</summary>
     public void Dispose()
     {
-        var wasAllocated = _lines != null;
+        var lines = _lines;
+        var wasAllocated = lines is not null;
         if (wasAllocated)
         {
             for (var i = 0; i < _length; i++)
-                LineAt(i)->Cells.Dispose();
+                LineAt(i).Cells.Dispose();
+            ArrayPool<Line>.Shared.Return(lines!, clearArray: true);
         }
 
-        NativeMemory.Free(_lines);
         _lines = null;
         _pool.Dispose();
         _length = 0;
@@ -454,51 +474,49 @@ public unsafe struct PooledTerminal : IDisposable
         return cell;
     }
 
-    private readonly Line* LineAt(int line)
+    private readonly ref Line LineAt(int line)
     {
         if ((uint)line >= (uint)_length)
             ThrowLineOutOfRange();
 
         var index = _start + line;
-        return _lines + (index >= _capacity ? index - _capacity : index);
+        return ref _lines![index >= _capacity ? index - _capacity : index];
     }
 
     /// <summary>Appends a line with a new lease (the baseline's <c>new BufferLine</c>).</summary>
     private void Push(BufferCell fill, bool isWrapped)
     {
-        var index = _start + _length;
-        var line = _lines + (index >= _capacity ? index - _capacity : index);
         _length++;
-        NewLine(line, fill, isWrapped);
+        NewLine(ref LineAt(_length - 1), fill, isWrapped);
     }
 
     /// <summary>Drops the last line, returning its lease (the baseline's <c>Pop</c>).</summary>
     private void Pop()
     {
-        LineAt(_length - 1)->Cells.Dispose();
+        LineAt(_length - 1).Cells.Dispose();
         _length--;
     }
 
-    private readonly void NewLine(Line* line, BufferCell fill, bool isWrapped)
+    private readonly void NewLine(ref Line line, BufferCell fill, bool isWrapped)
     {
-        line->Cells = _pool.New();
-        line->Version = 0;
-        line->HasWideCells = false;
-        Reset(line, fill, isWrapped);
+        line.Cells = Own.Escape(_pool.New());
+        line.Version = 0;
+        line.HasWideCells = false;
+        Reset(ref line, fill, isWrapped);
     }
 
-    private readonly void Reset(Line* line, BufferCell fill, bool isWrapped)
+    private readonly void Reset(ref Line line, BufferCell fill, bool isWrapped)
     {
-        Cells(line).Fill(fill);
-        line->IsWrapped = isWrapped;
-        line->HasWideCells = fill.Width == 2;
-        line->Version++;
+        Cells(ref line).Fill(fill);
+        line.IsWrapped = isWrapped;
+        line.HasWideCells = fill.Width == 2;
+        line.Version++;
     }
 
-    private readonly void Fill(Line* line, BufferCell fill, int startCol, int endCol)
+    private readonly void Fill(ref Line line, BufferCell fill, int startCol, int endCol)
     {
-        var cells = Cells(line);
-        if (line->HasWideCells)
+        var cells = Cells(ref line);
+        if (line.HasWideCells)
         {
             if (startCol > 0 && startCol < cells.Length && cells[startCol - 1].Width == 2)
                 startCol--;
@@ -511,13 +529,13 @@ public unsafe struct PooledTerminal : IDisposable
         if (end > startCol)
             cells[startCol..end].Fill(fill);
 
-        line->Version++;
+        line.Version++;
     }
 
-    private readonly bool HasSnapshotContent(Line* line)
+    private readonly bool HasSnapshotContent(ref Line line)
     {
         var defaultAttributes = AttributeData.Default;
-        var cells = Cells(line);
+        var cells = Cells(ref line);
         for (var i = cells.Length - 1; i >= 0; i--)
         {
             ref var cell = ref cells[i];
@@ -525,7 +543,7 @@ public unsafe struct PooledTerminal : IDisposable
                 return true;
         }
 
-        return line->IsWrapped;
+        return line.IsWrapped;
     }
 
     /// <summary>
@@ -537,27 +555,27 @@ public unsafe struct PooledTerminal : IDisposable
         var count = Math.Min(_length, capacity);
         var first = _length - count;
         var pool = new Pool<BufferCell>(capacity, width);
-        var lines = (Line*)NativeMemory.AllocZeroed((nuint)capacity, (nuint)sizeof(Line));
+        var lines = RentRing(capacity);
         var copy = Math.Min(_width, width);
         for (var i = 0; i < count; i++)
         {
-            var source = LineAt(first + i);
-            var target = lines + i;
-            target->Cells = pool.New();
-            var cells = target->Cells.Span;
-            source->Cells.Span[..copy].CopyTo(cells);
+            ref var source = ref LineAt(first + i);
+            ref var target = ref lines[i];
+            target.Cells = Own.Escape(pool.New());
+            var cells = target.Cells.Span;
+            source.Cells.Span[..copy].CopyTo(cells);
             if (width > copy)
                 cells[copy..].Fill(BufferCell.Space);
 
-            target->IsWrapped = source->IsWrapped;
-            target->HasWideCells = source->HasWideCells;
-            target->Version = source->Version + (width != _width ? 1 : 0);
+            target.IsWrapped = source.IsWrapped;
+            target.HasWideCells = source.HasWideCells;
+            target.Version = source.Version + (width != _width ? 1 : 0);
         }
 
         for (var i = 0; i < _length; i++)
-            LineAt(i)->Cells.Dispose();
+            LineAt(i).Cells.Dispose();
 
-        NativeMemory.Free(_lines);
+        ArrayPool<Line>.Shared.Return(_lines!, clearArray: true);
         _pool.Dispose();
         _lines = lines;
         _pool = Own.Move(pool);
@@ -576,13 +594,13 @@ public unsafe struct PooledTerminal : IDisposable
         var count = Math.Min(_length, capacity);
         var first = _length - count;
         for (var i = 0; i < first; i++)
-            LineAt(i)->Cells.Dispose();
+            LineAt(i).Cells.Dispose();
 
-        var lines = (Line*)NativeMemory.AllocZeroed((nuint)capacity, (nuint)sizeof(Line));
+        var lines = RentRing(capacity);
         for (var i = 0; i < count; i++)
-            lines[i] = *LineAt(first + i);
+            lines[i] = LineAt(first + i);
 
-        NativeMemory.Free(_lines);
+        ArrayPool<Line>.Shared.Return(_lines!, clearArray: true);
         _lines = lines;
         _capacity = capacity;
         _start = 0;
@@ -594,16 +612,24 @@ public unsafe struct PooledTerminal : IDisposable
     {
         for (var i = 0; i < _length; i++)
         {
-            var line = LineAt(i);
-            line->Cells.Span[_width..width].Fill(BufferCell.Space);
-            line->Version++;
+            ref var line = ref LineAt(i);
+            line.Cells.Span[_width..width].Fill(BufferCell.Space);
+            line.Version++;
         }
 
         _width = width;
     }
 
     /// <summary>A line's cells: the first <see cref="_width"/> elements of its slot, which may be longer.</summary>
-    private readonly Span<BufferCell> Cells(Line* line) => line->Cells.Span[.._width];
+    private readonly Span<BufferCell> Cells(ref Line line) => line.Cells.Span[.._width];
+
+    /// <summary>A ring of at least <paramref name="capacity"/> line entries, cleared (rented arrays may hold old entries).</summary>
+    private static Line[] RentRing(int capacity)
+    {
+        var lines = ArrayPool<Line>.Shared.Rent(capacity);
+        Array.Clear(lines);
+        return lines;
+    }
 
     private static void ThrowLineOutOfRange() => throw new ArgumentOutOfRangeException("y");
 

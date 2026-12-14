@@ -3,7 +3,7 @@ using System;
 namespace KeenSharp;
 
 /// <summary>
-/// Permits GC allocations in a member or type of a <see cref="NoGCAttribute"/> assembly, for allocation that is
+/// Permits GC allocations in a member or type of a <see cref="PooledGCAttribute"/> or <see cref="NoGCAttribute"/> assembly, for allocation that is
 /// unavoidable (calling an object-returning .NET API, one-time static setup). It covers the member's body and any
 /// compiler-generated code for it (lambdas, iterators, async state machines). On a type it covers every member.
 /// </summary>

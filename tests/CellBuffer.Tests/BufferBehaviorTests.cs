@@ -11,7 +11,7 @@ public class BufferBehaviorTests
 {
     // ---- Ported from XTerm.NET.Tests/Buffer/BufferTests.cs ----
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_BeyondViewport_IncrementsYBase(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 24, 1000);
@@ -20,7 +20,7 @@ public class BufferBehaviorTests
         Assert.Equal(10, buffer.YDisp);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_YDispDoesNotFollow_WhenScrolledUp(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 24, 1000);
@@ -31,7 +31,7 @@ public class BufferBehaviorTests
         Assert.Equal(15, buffer.YBase);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_BufferLengthGrows_UntilMaxCapacity(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 10, 20);
@@ -41,7 +41,7 @@ public class BufferBehaviorTests
         Assert.Equal(15, buffer.YBase);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_AtMaxCapacity_RecyclesOldestLines(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 5, 5);
@@ -55,7 +55,7 @@ public class BufferBehaviorTests
         Assert.Equal(3, buffer.TrimmedLines);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_ContentPlacedCorrectly_InActiveArea(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 5, 100);
@@ -65,7 +65,7 @@ public class BufferBehaviorTests
         Assert.Equal(' ', buffer.Cell(buffer.YBase + buffer.Rows - 1, 0).CodePoint);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_PreservesScrollbackContent(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 5, 100);
@@ -78,7 +78,7 @@ public class BufferBehaviorTests
         Assert.Equal('E', buffer.Cell(buffer.YBase + 1, 0).CodePoint);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollUp_WithWrapped_SetsWrappedFlag(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 24, 1000);
@@ -86,7 +86,7 @@ public class BufferBehaviorTests
         Assert.True(buffer.IsWrapped(buffer.YBase + buffer.Rows - 1));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Resize_GrowsColumns_UpdatesLineLengths(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 24, 1000);
@@ -94,7 +94,7 @@ public class BufferBehaviorTests
         Assert.All(Enumerable.Range(0, buffer.Length), i => Assert.Equal(120, buffer.LineWidth(i)));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Resize_ShrinksColumns_UpdatesLineLengths(string impl)
     {
         using var buffer = Buffers.Create(impl, 120, 24, 1000);
@@ -102,7 +102,7 @@ public class BufferBehaviorTests
         Assert.All(Enumerable.Range(0, buffer.Length), i => Assert.Equal(60, buffer.LineWidth(i)));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void SetScrollRegion_ClampsToBufferBounds(string impl)
     {
         using var buffer = Buffers.Create(impl, 80, 24, 1000);
@@ -116,7 +116,7 @@ public class BufferBehaviorTests
 
     // ---- The rewritten paths ----
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Print_Wraps_And_Marks_The_Continuation(string impl)
     {
         using var buffer = Buffers.Create(impl, 5, 3, 10);
@@ -128,7 +128,7 @@ public class BufferBehaviorTests
         Assert.Equal(1, buffer.Y);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Print_At_Bottom_Scrolls_Into_Scrollback(string impl)
     {
         using var buffer = Buffers.Create(impl, 4, 2, 10);
@@ -137,7 +137,7 @@ public class BufferBehaviorTests
         Assert.Equal(1, buffer.YBase);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Partial_Region_ScrollUp_Moves_Only_The_Region(string impl)
     {
         using var buffer = Buffers.Create(impl, 3, 5, 10);
@@ -154,7 +154,7 @@ public class BufferBehaviorTests
         Assert.Equal(5, buffer.Length);
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void ScrollDown_Inserts_Blank_At_Region_Top(string impl)
     {
         using var buffer = Buffers.Create(impl, 3, 5, 10);
@@ -166,7 +166,7 @@ public class BufferBehaviorTests
         Assert.Equal(["0", "", "", "1", "4"], buffer.Lines().ToArray());
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Erase_Uses_Erase_Attributes(string impl)
     {
         using var buffer = Buffers.Create(impl, 6, 2, 0);
@@ -179,7 +179,7 @@ public class BufferBehaviorTests
         Assert.Equal(new CellView('b', 1, 256, 257, 0), buffer.Cell(0, 1));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Erase_Widens_Over_A_Split_Wide_Cell(string impl)
     {
         using var buffer = Buffers.Create(impl, 6, 1, 0);
@@ -191,7 +191,7 @@ public class BufferBehaviorTests
         Assert.Equal("ab", buffer.Text(0));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Resize_Fewer_Rows_Keeps_Cursor_Line_On_Screen(string impl)
     {
         using var buffer = Buffers.Create(impl, 4, 6, 10);
@@ -208,7 +208,7 @@ public class BufferBehaviorTests
         Assert.Equal("4", buffer.Text(buffer.YBase + buffer.Y - 1));
     }
 
-    [Theory, MemberData(nameof(Buffers.Both), MemberType = typeof(Buffers))]
+    [Theory, MemberData(nameof(Buffers.All), MemberType = typeof(Buffers))]
     public void Resize_Smaller_Scrollback_Trims_Oldest(string impl)
     {
         using var buffer = Buffers.Create(impl, 4, 2, 6);

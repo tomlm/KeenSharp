@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Patina;
@@ -6,30 +8,43 @@ using Patina;
 namespace KeenSharp;
 
 /// <summary>
-/// Bump allocation in native memory: values that die together (a request, a frame, a parse) come from one arena and
-/// are freed all at once by <see cref="Reset"/> or <see cref="Dispose"/>. Nothing it does touches the GC heap.
+/// Bump allocation over pooled byte chunks: values that die together (a request, a frame, a parse) come from one arena
+/// and are released all at once by <see cref="Reset"/> or <see cref="Dispose"/>. The chunks are rented from
+/// <see cref="ArrayPool{T}.Shared"/>, so after warm-up an allocate-and-reset cycle makes no GC allocations.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Allocations are handed out as <c>ref</c> and <see cref="Span{T}"/> borrows into the arena, zeroed and aligned to
-/// 16 bytes. They are not freed one by one. Memory comes in chunks of <see cref="ChunkSize"/> bytes, and an
-/// allocation larger than that gets a chunk of its own. <see cref="Reset"/> keeps the first chunk for reuse.
+/// Allocations are handed out as <c>ref</c> and <see cref="Span{T}"/> borrows into a chunk, zeroed. They are not freed
+/// one by one. Chunks hold at least <see cref="ChunkSize"/> bytes, and an allocation larger than that gets a chunk of its
+/// own. <see cref="Reset"/> returns every chunk but the first to the pool and keeps the first for reuse.
 /// </para>
 /// <para>
-/// An owned value: disposing it frees every allocation, so nothing from the arena may be used afterwards, or after
-/// <see cref="Reset"/>. Not thread-safe.
+/// <b>Alignment.</b> Allocations start at multiples of 8 bytes from the start of a chunk's data. A <c>byte[]</c>'s data
+/// is 8-aligned on 64-bit runtimes and the GC keeps it so when it moves the array, so values up to 8-byte alignment are
+/// naturally aligned. Stricter alignment (SIMD vectors, cache lines) can't be promised for memory the GC may move; use
+/// KeenSharp.Native's <c>NativeArena</c> for that. For the same reason the arena hands out <c>ref</c>s and spans, which
+/// the GC tracks and updates, and never raw pointers: a pointer into a chunk would go stale when the chunk moves.
+/// </para>
+/// <para>
+/// <b>Ownership.</b> An owned value: disposing it returns every chunk, so nothing from the arena may be used afterwards,
+/// or after <see cref="Reset"/> (Patina reports both: PAT021 for a borrow escaping the arena, PAT002 for one used
+/// after <see cref="Reset"/>). Copies share the arena (it holds a reference), and the second dispose is a no-op. Not
+/// thread-safe.
+/// </para>
+/// <para>
+/// Only <c>unmanaged</c> types can be allocated: the chunks are bytes, which the GC does not scan for references.
+/// The chunks live on the GC heap, so the verifier rejects this arena in a <c>[assembly: NoGC]</c> assembly (KS006).
 /// </para>
 /// </remarks>
 [Owned]
-public unsafe struct Arena : IDisposable
+public struct Arena : IDisposable
 {
     /// <summary>The default chunk size: 64 KiB.</summary>
     public const int DefaultChunkSize = 64 * 1024;
 
-    private const int Alignment = 16;
+    private const int Alignment = 8;
 
-    [Owns]
-    private ArenaState* _state;
+    private ArenaState? _state;
 
     /// <summary>Creates an arena that takes memory in chunks of <see cref="DefaultChunkSize"/> bytes.</summary>
     /// <remarks>
@@ -41,172 +56,184 @@ public unsafe struct Arena : IDisposable
     {
     }
 
-    /// <summary>Creates an arena that takes memory in chunks of <paramref name="chunkSize"/> bytes.</summary>
+    /// <summary>Creates an arena that takes memory in chunks of at least <paramref name="chunkSize"/> bytes.</summary>
+    [AllowGC("arena setup: its state object, created once per arena")]
     public Arena(int chunkSize)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(chunkSize, Alignment);
-        _state = (ArenaState*)NativeMemory.AllocZeroed((nuint)sizeof(ArenaState));
-        _state->ChunkSize = AlignUp((nuint)chunkSize);
+        _state = new ArenaState(AlignUp(chunkSize));
     }
 
-    /// <summary>Whether the arena holds memory (false for a default or disposed arena).</summary>
-    public readonly bool IsAllocated => _state != null;
+    /// <summary>Whether the arena can allocate (false for a default or disposed arena).</summary>
+    public readonly bool IsAllocated => _state is { Disposed: false };
 
-    /// <summary>The size of each regular chunk, in bytes.</summary>
-    public readonly int ChunkSize => _state == null ? 0 : (int)_state->ChunkSize;
+    /// <summary>The smallest size of a chunk, in bytes.</summary>
+    public readonly int ChunkSize => IsAllocated ? _state!.ChunkSize : 0;
 
     /// <summary>Bytes handed out since creation or the last <see cref="Reset"/>, including alignment padding.</summary>
-    public readonly long Allocated => _state == null ? 0 : (long)_state->Allocated;
+    public readonly long Allocated => IsAllocated ? _state!.Allocated : 0;
 
-    /// <summary>Bytes of chunk memory the arena holds from the system.</summary>
-    public readonly long Reserved => _state == null ? 0 : (long)_state->Reserved;
+    /// <summary>Bytes of chunk memory the arena holds from the pool (rented arrays may be longer than asked for).</summary>
+    public readonly long Reserved => IsAllocated ? _state!.Reserved : 0;
 
     /// <summary>Allocates one <typeparamref name="T"/>, zeroed, and returns a reference to it.</summary>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     public readonly ref T New<T>()
         where T : unmanaged
-        => ref *(T*)Allocate((nuint)sizeof(T));
+        => ref MemoryMarshal.AsRef<T>(State.Bump(Unsafe.SizeOf<T>()));
 
     /// <summary>Allocates <paramref name="count"/> zeroed elements of <typeparamref name="T"/>.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> is negative.</exception>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     public readonly Span<T> NewArray<T>(int count)
         where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
+        var state = State;
         if (count == 0)
         {
-            ThrowIfDisposed();
             return default;
         }
 
-        return new Span<T>(Allocate(checked((nuint)count * (nuint)sizeof(T))), count);
+        return MemoryMarshal.Cast<byte, T>(state.Bump(checked(count * Unsafe.SizeOf<T>())));
     }
 
     /// <summary>
-    /// Frees every allocation at once and keeps the first chunk for reuse. Everything allocated before must no longer
-    /// be in use. With debug guards on, the freed memory is poisoned.
+    /// Releases every allocation at once: returns every chunk but the first to the pool and keeps the first for reuse.
+    /// Everything allocated before must no longer be in use. With debug guards on, the first chunk's used bytes are
+    /// poisoned. Patina reports a span from the arena used after a reset (PAT002/PAT003).
     /// </summary>
-    public readonly void Reset()
-    {
-        ThrowIfDisposed();
-        var state = _state;
-        var first = state->First;
-        if (first == null)
-        {
-            return;
-        }
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
+    [InvalidatesBorrows]
+    public readonly void Reset() => State.Reset();
 
-        FreeChunks(first->Next, state);
-        first->Next = null;
-        if (DebugGuards.IsEnabled)
-        {
-            new Span<byte>(Chunk.Data(first), (int)first->Used).Fill(DebugGuards.PoisonByte);
-        }
-
-        first->Used = 0;
-        state->Current = first;
-        state->Allocated = 0;
-        state->Reserved = first->Size;
-    }
-
-    /// <summary>Frees every chunk. Nothing from the arena may be used afterwards. Safe to call twice.</summary>
+    /// <summary>Returns every chunk to the pool. Nothing from the arena may be used afterwards. Safe to call twice.</summary>
     public void Dispose()
     {
-        if (_state == null)
-        {
-            return;
-        }
-
-        FreeChunks(_state->First, _state);
-        NativeMemory.Free(_state);
-        _state = null;
-    }
-
-    private readonly byte* Allocate(nuint bytes)
-    {
-        ThrowIfDisposed();
         var state = _state;
-        var size = AlignUp(bytes == 0 ? 1 : bytes);
-        var chunk = state->Current;
-        if (chunk == null || chunk->Size - chunk->Used < size)
+        _state = null;
+        if (state is { Disposed: false })
         {
-            chunk = AddChunk(state, size);
+            state.Dispose();
         }
-
-        var result = Chunk.Data(chunk) + chunk->Used;
-        chunk->Used += size;
-        state->Allocated += size;
-        new Span<byte>(result, checked((int)size)).Clear();
-        return result;
     }
 
-    /// <summary>
-    /// A chunk with room for <paramref name="size"/> bytes: the next regular chunk, or one sized to fit an allocation
-    /// bigger than a regular chunk.
-    /// </summary>
-    private static Chunk* AddChunk(ArenaState* state, nuint size)
+    private readonly ArenaState State
     {
-        var capacity = size > state->ChunkSize ? size : state->ChunkSize;
-        var chunk = (Chunk*)NativeMemory.AlignedAlloc((nuint)Chunk.HeaderSize + capacity, Alignment);
-        chunk->Size = capacity;
-        chunk->Used = 0;
-        chunk->Next = null;
-
-        if (state->Current == null)
+        get
         {
-            state->First = chunk;
-        }
-        else
-        {
-            // Link after the current chunk, keeping any chunks already past it (after a Reset there are none).
-            chunk->Next = state->Current->Next;
-            state->Current->Next = chunk;
-        }
+            var state = _state;
+            if (state is null || state.Disposed)
+            {
+                ThrowDisposed();
+            }
 
-        state->Current = chunk;
-        state->Reserved += capacity;
-        return chunk;
-    }
-
-    private static void FreeChunks(Chunk* chunk, ArenaState* state)
-    {
-        while (chunk != null)
-        {
-            var next = chunk->Next;
-            state->Reserved -= chunk->Size;
-            NativeMemory.AlignedFree(chunk);
-            chunk = next;
+            return state;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint AlignUp(nuint value) => (value + Alignment - 1) & ~(nuint)(Alignment - 1);
+    private static int AlignUp(int value) => (value + Alignment - 1) & ~(Alignment - 1);
 
-    private readonly void ThrowIfDisposed()
-    {
-        if (_state == null)
-        {
-            ThrowDisposed();
-        }
-    }
-
+    [DoesNotReturn]
     private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(Arena));
 
-    private struct ArenaState
+    /// <summary>The arena's chunks: a list rented from the pool, the current chunk and how much of it is used.</summary>
+    private sealed class ArenaState(int chunkSize)
     {
-        public Chunk* First;
-        public Chunk* Current;
-        public nuint ChunkSize;
-        public nuint Allocated;
-        public nuint Reserved;
-    }
+        private static readonly ArrayPool<byte> Chunks = ArrayPool<byte>.Shared;
+        private static readonly ArrayPool<byte[]> Lists = ArrayPool<byte[]>.Shared;
 
-    private struct Chunk
-    {
-        public Chunk* Next;
-        public nuint Size;
-        public nuint Used;
+        // The chunks held, in order; [0, _count) are rented. The list itself is rented too, and grows by renting.
+        private byte[][] _chunks = Lists.Rent(4);
+        private int _count;
+        private int _current;
+        private int _used;
 
-        public static int HeaderSize => (sizeof(Chunk) + Alignment - 1) & ~(Alignment - 1);
+        public int ChunkSize { get; } = chunkSize;
 
-        public static byte* Data(Chunk* chunk) => (byte*)chunk + HeaderSize;
+        public long Allocated { get; private set; }
+
+        public long Reserved { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        /// <summary>Hands out <paramref name="bytes"/> zeroed bytes at an 8-byte-aligned offset.</summary>
+        public Span<byte> Bump(int bytes)
+        {
+            var size = AlignUp(bytes == 0 ? 1 : bytes);
+            if (_count == 0 || _chunks[_current].Length - _used < size)
+            {
+                AddChunk(size);
+            }
+
+            var result = _chunks[_current].AsSpan(_used, bytes);
+            _used += size;
+            Allocated += size;
+            result.Clear();
+            return result;
+        }
+
+        public void Reset()
+        {
+            if (_count == 0)
+            {
+                return;
+            }
+
+            ReturnChunks(from: 1);
+            if (DebugGuards.IsEnabled)
+            {
+                _chunks[0].AsSpan(0, _used).Fill(DebugGuards.PoisonByte);
+            }
+
+            _current = 0;
+            _used = 0;
+            Allocated = 0;
+        }
+
+        public void Dispose()
+        {
+            ReturnChunks(from: 0);
+            Lists.Return(_chunks, clearArray: true);
+            _chunks = [];
+            Disposed = true;
+        }
+
+        /// <summary>
+        /// Rents a chunk with room for <paramref name="size"/> bytes (a regular chunk, or one sized to fit an allocation
+        /// bigger than a regular chunk) and makes it current. After a <see cref="Reset"/> only the first chunk is held,
+        /// so new chunks always go at the end.
+        /// </summary>
+        private void AddChunk(int size)
+        {
+            if (_count == _chunks.Length)
+            {
+                var larger = Lists.Rent(_count * 2);
+                _chunks.AsSpan(0, _count).CopyTo(larger);
+                Lists.Return(_chunks, clearArray: true);
+                _chunks = larger;
+            }
+
+            var chunk = Chunks.Rent(Math.Max(size, ChunkSize));
+            Reserved += chunk.Length;
+            // The list owns its chunks; ReturnChunks gives them back. Patina doesn't track owners in array elements.
+            _chunks[_count] = Own.Escape(chunk);
+            _current = _count++;
+            _used = 0;
+        }
+
+        private void ReturnChunks(int from)
+        {
+            for (var i = from; i < _count; i++)
+            {
+                var chunk = _chunks[i];
+                Reserved -= chunk.Length;
+                _chunks[i] = null!;
+                Chunks.Return(chunk);
+            }
+
+            _count = Math.Min(_count, from);
+        }
     }
 }

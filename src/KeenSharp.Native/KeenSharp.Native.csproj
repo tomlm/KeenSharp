@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    KeenSharp.Native, the optional native backing: pools, arenas and a heap over NativeMemory (NativePool<T>,
+    NativeLease<T>, NativeArena, NativeHeap, IAllocator and Allocator.New/Drop), plus NativeMemoryManager<T> to lend
+    native blocks to Memory<T>-based APIs. KeenSharp.Core's managed Pool<T> and Arena are the default; reach for these
+    when the code must make no GC allocations at all, or needs memory that never moves.
+
+    The library is itself at the strict level: [assembly: NoGC], strict Patina, and the IL verifier after every build.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>KeenSharp.Native</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- [Owned], [Owns] and friends, so Patina checks these types for any consumer that runs it. -->
+    <PackageReference Include="Patina.Annotations" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- DebugGuards: one switch for the managed and native allocators. -->
+    <ProjectReference Include="..\KeenSharp.Core\KeenSharp.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="KeenSharp.Native.Tests" />
+  </ItemGroup>
+
+</Project>

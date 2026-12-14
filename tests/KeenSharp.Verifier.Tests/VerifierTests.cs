@@ -100,11 +100,13 @@ public class MarkerTests
     }
 
     [Fact]
-    public void Unmarked_Assembly_Is_Checked_When_Marker_Not_Required()
+    public void Unmarked_Assembly_Is_Checked_At_The_PooledGC_Level_When_Marker_Not_Required()
     {
-        var options = new VerifierOptions { RequireNoGCMarker = false };
-        var result = Verify(Wrap("public object M() => new object();", noGC: false), options);
+        var options = new VerifierOptions { RequireLevelMarker = false };
+        var result = Verify(Wrap("public object M() => new object(); public byte[] R() => ArrayPool<byte>.Shared.Rent(16);", noGC: false), options);
         Assert.True(result.WasChecked);
+        Assert.Equal(VerificationLevel.None, result.DeclaredLevel);
+        Assert.Equal(VerificationLevel.PooledGC, result.Level);
         Ids(result, "KS001");
     }
 }
@@ -114,7 +116,7 @@ public class LocationTests
     [Fact]
     public void Violation_Points_At_Source_Line()
     {
-        // Wrap puts members after 9 lines of usings, the marker and the class header.
+        // Wrap puts members after 10 lines of usings, the marker and the class header.
         var result = VerifyMembers("""
             public int M()
             {
@@ -125,7 +127,7 @@ public class LocationTests
             """);
         var violation = Assert.Single(result.Violations);
         Assert.Equal(FileName, violation.File);
-        Assert.Equal(13, violation.Line);
+        Assert.Equal(14, violation.Line);
         Assert.Equal("C.M", violation.Member);
     }
 

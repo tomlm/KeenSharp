@@ -18,6 +18,13 @@ internal static class Compiler
     public static VerificationResult VerifyMembers(string members, bool noGC = true)
         => Verify(Wrap(members, noGC));
 
+    /// <summary>
+    /// Wraps members in an assembly carrying <paramref name="markers"/> (<c>"PooledGC"</c>, <c>"NoGC"</c>, both, or none)
+    /// and verifies it.
+    /// </summary>
+    public static VerificationResult VerifyAt(string members, VerifierOptions? options = null, params string[] markers)
+        => Verify(WrapAt(members, markers), options);
+
     /// <summary>Compiles and verifies a whole compilation unit.</summary>
     public static VerificationResult Verify(string source, VerifierOptions? options = null)
     {
@@ -47,16 +54,19 @@ internal static class Compiler
 
         pe.Position = 0;
         pdb.Position = 0;
-        return NoGCVerifier.Verify(pe, pdb, options);
+        return AllocationVerifier.Verify(pe, pdb, options);
     }
 
-    public static string Wrap(string members, bool noGC = true) => $$"""
+    public static string Wrap(string members, bool noGC = true) => WrapAt(members, noGC ? ["NoGC"] : []);
+
+    public static string WrapAt(string members, params string[] markers) => $$"""
         using System;
+        using System.Buffers;
         using System.Collections;
         using System.Collections.Generic;
         using System.Linq;
         using KeenSharp;
-        {{(noGC ? "[assembly: NoGC]" : string.Empty)}}
+        {{string.Concat(markers.Select(m => "[assembly: " + m + "]"))}}
 
         public partial class C
         {

@@ -2,6 +2,7 @@ using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Engines;
 using B = CellBuffer.Baseline;
 using N = CellBuffer.NoGC;
+using NP = CellBuffer.NativePooled;
 using P = CellBuffer.Pooled;
 
 namespace CellBuffer.Benchmarks;
@@ -27,7 +28,7 @@ internal static class Screen
 }
 
 /// <summary>
-/// Base for a baseline, NoGC and pooled comparison: all three buffers live for the whole run, so each benchmark measures the
+/// Base for a baseline, NoGC, pooled (managed) and native-pooled comparison: all four buffers live for the whole run, so each benchmark measures the
 /// steady state of one operation.
 /// </summary>
 [MemoryDiagnoser]
@@ -36,6 +37,7 @@ public abstract class PairBenchmark
     protected B.TerminalBuffer Baseline = null!;
     protected N.TerminalGrid Grid;
     protected P.PooledTerminal Pooled;
+    protected NP.NativePooledTerminal NativePooled;
 
     [GlobalSetup]
     public virtual void Setup()
@@ -43,6 +45,7 @@ public abstract class PairBenchmark
         Baseline = new B.TerminalBuffer(Screen.Cols, Screen.Rows, Screen.Scrollback);
         Grid = new N.TerminalGrid(Screen.Cols, Screen.Rows, Screen.Scrollback);
         Pooled = new P.PooledTerminal(Screen.Cols, Screen.Rows, Screen.Scrollback);
+        NativePooled = new NP.NativePooledTerminal(Screen.Cols, Screen.Rows, Screen.Scrollback);
     }
 
     [GlobalCleanup]
@@ -50,6 +53,7 @@ public abstract class PairBenchmark
     {
         Grid.Dispose();
         Pooled.Dispose();
+        NativePooled.Dispose();
     }
 }
 
@@ -64,6 +68,9 @@ public class WriteScreen : PairBenchmark
 
     [Benchmark]
     public void Pooled_Print() => Pooled.Print(Screen.FullScreenText, P.AttributeData.Default);
+
+    [Benchmark]
+    public void NativePooled_Print() => NativePooled.Print(Screen.FullScreenText, NP.AttributeData.Default);
 }
 
 /// <summary>Scrolling the full screen once scrollback is full: the baseline's recycling path.</summary>
@@ -75,6 +82,7 @@ public class ScrollAtCapacity : PairBenchmark
         Baseline.ScrollUp(Screen.Scrollback + Screen.Rows);
         Grid.ScrollUp(Screen.Scrollback + Screen.Rows);
         Pooled.ScrollUp(Screen.Scrollback + Screen.Rows);
+        NativePooled.ScrollUp(Screen.Scrollback + Screen.Rows);
     }
 
     [Benchmark(Baseline = true)]
@@ -85,6 +93,9 @@ public class ScrollAtCapacity : PairBenchmark
 
     [Benchmark]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(1);
+
+    [Benchmark]
+    public void NativePooled_ScrollUp() => NativePooled.ScrollUp(1);
 }
 
 /// <summary>
@@ -101,9 +112,11 @@ public class ScrollBeforeCapacity : PairBenchmark
     {
         Grid.Dispose();
         Pooled.Dispose();
+        NativePooled.Dispose();
         Baseline = new B.TerminalBuffer(Screen.Cols, Screen.Rows, Lines);
         Grid = new N.TerminalGrid(Screen.Cols, Screen.Rows, Lines);
         Pooled = new P.PooledTerminal(Screen.Cols, Screen.Rows, Lines);
+        NativePooled = new NP.NativePooledTerminal(Screen.Cols, Screen.Rows, Lines);
     }
 
     [Benchmark(Baseline = true, OperationsPerInvoke = Lines)]
@@ -114,6 +127,9 @@ public class ScrollBeforeCapacity : PairBenchmark
 
     [Benchmark(OperationsPerInvoke = Lines)]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(Lines);
+
+    [Benchmark(OperationsPerInvoke = Lines)]
+    public void NativePooled_ScrollUp() => NativePooled.ScrollUp(Lines);
 }
 
 /// <summary>Scrolling inside a DECSTBM region (rows 1-65), the tmux and status-line shape.</summary>
@@ -125,6 +141,7 @@ public class ScrollRegion : PairBenchmark
         Baseline.SetScrollRegion(1, Screen.Rows - 2);
         Grid.SetScrollRegion(1, Screen.Rows - 2);
         Pooled.SetScrollRegion(1, Screen.Rows - 2);
+        NativePooled.SetScrollRegion(1, Screen.Rows - 2);
     }
 
     [Benchmark(Baseline = true)]
@@ -135,6 +152,9 @@ public class ScrollRegion : PairBenchmark
 
     [Benchmark]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(1);
+
+    [Benchmark]
+    public void NativePooled_ScrollUp() => NativePooled.ScrollUp(1);
 }
 
 /// <summary>Reverse scrolling (RI at the top, CSI T): always a splice in the baseline.</summary>
@@ -148,6 +168,9 @@ public class ScrollDown : PairBenchmark
 
     [Benchmark]
     public void Pooled_ScrollDown() => Pooled.ScrollDown(1);
+
+    [Benchmark]
+    public void NativePooled_ScrollDown() => NativePooled.ScrollDown(1);
 }
 
 /// <summary>Clearing the screen (ED 2).</summary>
@@ -161,6 +184,9 @@ public class EraseScreen : PairBenchmark
 
     [Benchmark]
     public void Pooled_EraseInDisplay() => Pooled.EraseInDisplay(2);
+
+    [Benchmark]
+    public void NativePooled_EraseInDisplay() => NativePooled.EraseInDisplay(2);
 }
 
 /// <summary>A window resize and back: 240x67 to 200x50 to 240x67, with full scrollback.</summary>
@@ -172,6 +198,7 @@ public class Resize : PairBenchmark
         Baseline.ScrollUp(Screen.Scrollback);
         Grid.ScrollUp(Screen.Scrollback);
         Pooled.ScrollUp(Screen.Scrollback);
+        NativePooled.ScrollUp(Screen.Scrollback);
     }
 
     [Benchmark(Baseline = true)]
@@ -193,5 +220,12 @@ public class Resize : PairBenchmark
     {
         Pooled.Resize(200, 50);
         Pooled.Resize(Screen.Cols, Screen.Rows);
+    }
+
+    [Benchmark]
+    public void NativePooled_Resize()
+    {
+        NativePooled.Resize(200, 50);
+        NativePooled.Resize(Screen.Cols, Screen.Rows);
     }
 }

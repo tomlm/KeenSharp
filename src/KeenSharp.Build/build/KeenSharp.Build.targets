@@ -1,12 +1,22 @@
 <Project>
 
   <!--
-    KeenSharp build integration for NoGC projects:
+    KeenSharp build integration, for a project that sets <KeenSharpVerifyLevel>:
       - PatinaStrict=true: Patina's ownership warnings become errors (Patina.NET 1.1+).
-      - After CoreCompile, keensharp-verify checks the compiled assembly for GC allocations. It only checks an
-        assembly marked [assembly: NoGC]; violations show up as build errors with source locations.
+      - After CoreCompile, keensharp-verify checks the compiled assembly against its allocation level. Violations
+        show up as build errors with source locations.
+
+    Levels (the same rules KS001-KS005 run at both):
+      PooledGC   the default target: no new GC allocations in steady state outside [AllowGC]; calls into recognized
+                 managed pools (ArrayPool<T>, KeenSharp.Pool<T>, ObjectPool<T>, ...) are allowed.
+      NoGC       the strict opt-in: no GC allocations at all outside [AllowGC]; managed pools are rejected (KS006).
+
+    The property only turns the tooling on and says which level to expect. The level itself is declared in code,
+    [assembly: PooledGC] or [assembly: NoGC], so the assembly carries its promise; if the two disagree (or the
+    attribute is missing) the verifier fails the build with KS000.
 
     Properties:
+      KeenSharpVerifyLevel         PooledGC or NoGC (required).
       KeenSharpVerify=false        skip the IL verifier.
       PatinaStrict=false            keep Patina's default severities.
       KeenSharpVerifierPath        path to keensharp-verify.dll (defaults to the package's tools folder).
@@ -24,6 +34,12 @@
     <_KeenSharpVerifyStamp>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-verified</_KeenSharpVerifyStamp>
   </PropertyGroup>
 
+  <Target Name="KeenSharpCheckVerifyLevel" BeforeTargets="CoreCompile">
+    <Error Condition="'$(KeenSharpVerifyLevel)' != 'PooledGC' and '$(KeenSharpVerifyLevel)' != 'NoGC'"
+           Code="KS000"
+           Text="KeenSharpVerifyLevel is '$(KeenSharpVerifyLevel)'; use PooledGC or NoGC." />
+  </Target>
+
   <Target Name="KeenSharpVerify"
           AfterTargets="CoreCompile"
           Condition="'$(KeenSharpVerify)' == 'true'"
@@ -34,7 +50,7 @@
 
     <!-- Exec turns the verifier's canonical "file(line,col): error KS001: ..." lines into build errors, and fails
          when any were logged; the exit code would only add a redundant MSB3073. -->
-    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpVerifierPath)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; --refs-file &quot;$(_KeenSharpRefsFile)&quot;"
+    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpVerifierPath)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; --refs-file &quot;$(_KeenSharpRefsFile)&quot; --level $(KeenSharpVerifyLevel)"
           IgnoreExitCode="true"
           StandardOutputImportance="normal" />
 
