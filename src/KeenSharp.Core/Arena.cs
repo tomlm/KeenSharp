@@ -19,9 +19,13 @@ namespace KeenSharp;
 /// An owned value: disposing it frees every allocation, so nothing from the arena may be used afterwards, or after
 /// <see cref="Reset"/>. Not thread-safe.
 /// </para>
+/// <para>
+/// As an <see cref="IAllocator"/> it hands out raw blocks at any power-of-two alignment, and
+/// <see cref="Free"/> does nothing: blocks go back at <see cref="Reset"/> or <see cref="Dispose"/>.
+/// </para>
 /// </remarks>
 [Owned]
-public unsafe struct Arena : IDisposable
+public unsafe struct Arena : IAllocator, IDisposable
 {
     /// <summary>The default chunk size: 64 KiB.</summary>
     public const int DefaultChunkSize = 64 * 1024;
@@ -64,7 +68,7 @@ public unsafe struct Arena : IDisposable
     /// <summary>Allocates one <typeparamref name="T"/>, zeroed, and returns a reference to it.</summary>
     public readonly ref T New<T>()
         where T : unmanaged
-        => ref *(T*)Allocate((nuint)sizeof(T));
+        => ref *(T*)Bump((nuint)sizeof(T), Allocator.AlignOf<T>());
 
     /// <summary>Allocates <paramref name="count"/> zeroed elements of <typeparamref name="T"/>.</summary>
     public readonly Span<T> NewArray<T>(int count)
@@ -77,7 +81,7 @@ public unsafe struct Arena : IDisposable
             return default;
         }
 
-        return new Span<T>(Allocate(checked((nuint)count * (nuint)sizeof(T))), count);
+        return new Span<T>(Bump(checked((nuint)count * (nuint)sizeof(T)), Allocator.AlignOf<T>()), count);
     }
 
     /// <summary>
@@ -120,23 +124,55 @@ public unsafe struct Arena : IDisposable
         _state = null;
     }
 
-    private readonly byte* Allocate(nuint bytes)
+    /// <summary>Always false: an arena frees everything at once, never one block.</summary>
+    public readonly bool FreesIndividually => false;
+
+    /// <summary>
+    /// Allocates a raw block of <paramref name="size"/> bytes, zeroed, aligned to <paramref name="alignment"/> (at
+    /// least 16). It lives until <see cref="Reset"/> or <see cref="Dispose"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="alignment"/> is not a power of two.</exception>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
+    public readonly void* Allocate(nuint size, nuint alignment)
+    {
+        Allocator.ThrowIfNotPowerOfTwo(alignment);
+        return Bump(size, alignment);
+    }
+
+    /// <summary>Does nothing: arena memory is freed all at once by <see cref="Reset"/> or <see cref="Dispose"/>.</summary>
+    public readonly void Free(void* block)
+    {
+    }
+
+    private readonly byte* Bump(nuint bytes, nuint alignment)
     {
         ThrowIfDisposed();
         var state = _state;
         var size = AlignUp(bytes == 0 ? 1 : bytes);
         var chunk = state->Current;
-        if (chunk == null || chunk->Size - chunk->Used < size)
+        var padding = chunk == null ? 0 : Padding(Chunk.Data(chunk) + chunk->Used, alignment);
+        if (chunk == null || chunk->Size - chunk->Used < size + padding)
         {
-            chunk = AddChunk(state, size);
+            // Chunk data is 16-aligned, so a stricter alignment needs at most alignment - 16 bytes of padding.
+            var slack = alignment > Alignment ? alignment - Alignment : 0;
+            chunk = AddChunk(state, size + slack);
+            padding = Padding(Chunk.Data(chunk), alignment);
         }
 
-        var result = Chunk.Data(chunk) + chunk->Used;
-        chunk->Used += size;
-        state->Allocated += size;
-        new Span<byte>(result, checked((int)size)).Clear();
+        var result = Chunk.Data(chunk) + chunk->Used + padding;
+        chunk->Used += padding + size;
+        state->Allocated += padding + size;
+        NativeMemory.Clear(result, size);
         return result;
     }
+
+    /// <summary>
+    /// The bytes to skip from <paramref name="address"/> (16-aligned) to reach <paramref name="alignment"/>: a multiple
+    /// of 16, so chunk offsets stay 16-aligned.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nuint Padding(byte* address, nuint alignment)
+        => alignment <= Alignment ? 0 : (alignment - ((nuint)address & (alignment - 1))) & (alignment - 1);
 
     /// <summary>
     /// A chunk with room for <paramref name="size"/> bytes: the next regular chunk, or one sized to fit an allocation

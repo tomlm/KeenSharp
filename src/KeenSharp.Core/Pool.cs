@@ -17,10 +17,15 @@ namespace KeenSharp;
 /// <para>
 /// Not thread-safe: create and dispose leases on one thread, or synchronize around the pool.
 /// </para>
+/// <para>
+/// As an <see cref="IAllocator"/> it hands out whole slots as raw blocks: a request must fit in a slot
+/// (<see cref="SlotBytes"/> bytes, 16-byte aligned), and <see cref="Free"/> finds the slot from the block's address.
+/// Raw blocks and leases share the same slots, so <see cref="InUse"/> counts both.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The element type of a slot.</typeparam>
 [Owned]
-public unsafe struct Pool<T> : IDisposable
+public unsafe struct Pool<T> : IAllocator, IDisposable
     where T : unmanaged
 {
     [Owns]
@@ -45,7 +50,10 @@ public unsafe struct Pool<T> : IDisposable
     /// <summary>The elements in each slot.</summary>
     public readonly int SlotLength => _state == null ? 0 : _state->SlotLength;
 
-    /// <summary>The leases currently out.</summary>
+    /// <summary>The bytes in each slot: the slot length times the element size, rounded up to 16.</summary>
+    public readonly int SlotBytes => _state == null ? 0 : _state->SlotBytes;
+
+    /// <summary>The leases (and raw blocks) currently out.</summary>
     public readonly int InUse => _state == null ? 0 : _state->Capacity - _state->FreeCount;
 
     /// <summary>The slots still free.</summary>
@@ -79,6 +87,50 @@ public unsafe struct Pool<T> : IDisposable
         new Span<T>(data, _state->SlotLength).Clear();
         lease = new Lease<T>(_state, slot, data);
         return true;
+    }
+
+    /// <summary>Always true: a block's slot goes back to the pool when it is freed.</summary>
+    public readonly bool FreesIndividually => true;
+
+    /// <summary>
+    /// Takes a free slot, zeroed, as a raw block. The request must fit a slot: <paramref name="size"/> at most
+    /// <see cref="SlotBytes"/> and <paramref name="alignment"/> at most 16. Give it back with <see cref="Free"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">The alignment is not a power of two, or the request doesn't fit a slot.</exception>
+    /// <exception cref="InvalidOperationException">Every slot is in use.</exception>
+    public readonly void* Allocate(nuint size, nuint alignment)
+    {
+        ThrowIfDisposed();
+        Allocator.ThrowIfNotPowerOfTwo(alignment);
+        var state = _state;
+        if (size > (nuint)state->SlotBytes || alignment > PoolState.SlotAlignment)
+        {
+            ThrowDoesNotFit(size, alignment, state->SlotBytes);
+        }
+
+        var slot = PoolState.Take(state);
+        if (slot < 0)
+        {
+            ThrowExhausted(state->Capacity);
+        }
+
+        var block = PoolState.SlotAddress(state, slot);
+        NativeMemory.Clear(block, (nuint)state->SlotBytes);
+        return block;
+    }
+
+    /// <summary>Returns a block from <see cref="Allocate"/> to its slot. Null is ignored.</summary>
+    /// <exception cref="ArgumentException">The block is not the start of a slot of this pool.</exception>
+    /// <exception cref="InvalidOperationException">The slot was already returned.</exception>
+    public readonly void Free(void* block)
+    {
+        if (block == null)
+        {
+            return;
+        }
+
+        ThrowIfDisposed();
+        PoolState.Return(_state, PoolState.SlotOf(_state, (byte*)block));
     }
 
     /// <summary>
@@ -118,6 +170,12 @@ public unsafe struct Pool<T> : IDisposable
         => throw new InvalidOperationException($"All {capacity} slots of the Pool<{typeof(T).Name}> are in use.");
 
     [AllowGC("panic message")]
+    private static void ThrowDoesNotFit(nuint size, nuint alignment, int slotBytes)
+        => throw new ArgumentException(
+            $"A block of {size} bytes aligned to {alignment} doesn't fit a {slotBytes}-byte, 16-aligned slot of the Pool<{typeof(T).Name}>.",
+            nameof(size));
+
+    [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
             $"A Pool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
@@ -153,6 +211,9 @@ public unsafe struct Lease<T> : IDisposable
 
     /// <summary>The elements in the slot.</summary>
     public readonly int Length => _pool == null ? 0 : _pool->SlotLength;
+
+    /// <summary>The slot's first element, or null for a default or returned lease.</summary>
+    internal readonly T* Pointer => _pool == null ? null : _data;
 
     /// <summary>The slot's elements, borrowed for as long as the lease is held.</summary>
     public readonly Span<T> Span => _pool == null ? default : new Span<T>(_data, _pool->SlotLength);
@@ -206,7 +267,7 @@ internal unsafe struct PoolState
     public byte* Rented;
     public byte* Slots;
 
-    private const int SlotAlignment = 16;
+    public const int SlotAlignment = 16;
 
     [return: Owned]
     public static PoolState* Create(int capacity, int slotLength, int elementSize)
@@ -239,6 +300,19 @@ internal unsafe struct PoolState
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte* SlotAddress(PoolState* state, int slot) => state->Slots + ((nint)slot * state->SlotBytes);
+
+    /// <summary>The slot that starts at <paramref name="block"/>; throws if no slot of this pool does.</summary>
+    public static int SlotOf(PoolState* state, byte* block)
+    {
+        var offset = (nuint)block - (nuint)state->Slots;
+        var slotBytes = (nuint)state->SlotBytes;
+        if ((nuint)block < (nuint)state->Slots || offset >= (nuint)state->Capacity * slotBytes || offset % slotBytes != 0)
+        {
+            ThrowNotASlot();
+        }
+
+        return (int)(offset / slotBytes);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Take(PoolState* state)
@@ -273,6 +347,9 @@ internal unsafe struct PoolState
     public static void Free(PoolState* state) => NativeMemory.AlignedFree(state);
 
     private static int AlignUp(int value, int alignment) => (value + alignment - 1) & ~(alignment - 1);
+
+    private static void ThrowNotASlot()
+        => throw new ArgumentException("The block is not the start of a slot of this pool.", "block");
 
     private static void ThrowDoubleReturn()
         => throw new InvalidOperationException(

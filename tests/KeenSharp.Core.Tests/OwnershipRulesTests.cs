@@ -62,6 +62,39 @@ public class OwnershipRulesTests
         Assert.Empty(diagnostics);
     }
 
+    [Fact]
+    public async Task Allocating_Through_IAllocator_Is_Quiet()
+    {
+        var diagnostics = await AnalyzeAsync("""
+            static unsafe long Churn<TAlloc>(ref TAlloc allocator) where TAlloc : IAllocator
+            {
+                long* value = Allocator.New<long, TAlloc>(ref allocator);
+                *value = 5;
+                var result = *value;
+                Allocator.Drop(ref allocator, value);
+                return result;
+            }
+
+            static long All()
+            {
+                var heap = new NativeHeap();
+                var arena = new Arena();
+                var pool = new Pool<long>(capacity: 2);
+                try
+                {
+                    return Churn(ref heap) + Churn(ref arena) + Churn(ref pool);
+                }
+                finally
+                {
+                    pool.Dispose();
+                    arena.Dispose();
+                }
+            }
+            """);
+
+        Assert.Empty(diagnostics);
+    }
+
     [Theory]
     [InlineData("PAT001", """
         static void Leak(Pool<int> pool)
@@ -151,7 +184,7 @@ public class OwnershipRulesTests
             "OwnershipRulesTest",
             [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest))],
             references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable, allowUnsafe: true));
 
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count == 0, "Test code does not compile: " + string.Join("; ", errors));
