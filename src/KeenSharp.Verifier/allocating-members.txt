@@ -1,0 +1,75 @@
+# BCL members that allocate on the GC heap, rejected by KS004 in NoGC code.
+#
+# One entry per line: <type full name, generic arity as `N>::<member name>, or ::* for every member of the type.
+# A member name matches every overload. Lines starting with # are comments.
+#
+# Calls also caught without an entry here: any ToString(), ToArray() or ToList() that returns a reference type.
+
+# Strings: every new string is a GC object. Borrow as ReadOnlySpan<char>, or use an owned UTF-8 string.
+System.String::Concat
+System.String::Format
+System.String::Join
+System.String::Substring
+System.String::Replace
+System.String::ReplaceLineEndings
+System.String::Split
+System.String::Trim
+System.String::TrimStart
+System.String::TrimEnd
+System.String::Insert
+System.String::Remove
+System.String::PadLeft
+System.String::PadRight
+System.String::ToUpper
+System.String::ToLower
+System.String::ToUpperInvariant
+System.String::ToLowerInvariant
+System.String::Normalize
+System.String::Create
+System.String::Copy
+System.String::ToCharArray
+System.String::.ctor
+System.Runtime.CompilerServices.DefaultInterpolatedStringHandler::ToStringAndClear
+System.Text.Encoding::GetString
+System.Text.Encoding::GetBytes
+System.Enum::GetName
+System.Enum::GetNames
+System.Enum::GetValues
+System.Enum::Format
+
+# LINQ over IEnumerable<T>: enumerators, closures and buffers.
+System.Linq.Enumerable::*
+System.Linq.Queryable::*
+
+# Reflection-style creation and array helpers.
+System.Activator::CreateInstance
+System.Array::Resize
+System.Array::CreateInstance
+System.Array::CreateInstanceFromArrayType
+System.Array::Clone
+System.Array::ConvertAll
+System.Array::FindAll
+System.Object::MemberwiseClone
+System.GC::AllocateArray
+System.GC::AllocateUninitializedArray
+System.Runtime.CompilerServices.RuntimeHelpers::GetSubArray
+
+# Delegates.
+System.Delegate::Combine
+System.Delegate::Remove
+System.Delegate::CreateDelegate
+System.Reflection.MethodInfo::CreateDelegate
+
+# Tasks and async: a suspended async method boxes its state machine, Task-returning builders allocate the Task.
+System.Threading.Tasks.Task::Run
+System.Threading.Tasks.Task::Factory
+System.Threading.Tasks.Task::FromResult
+System.Threading.Tasks.Task::ContinueWith
+System.Threading.Tasks.Task`1::ContinueWith
+System.Runtime.CompilerServices.AsyncTaskMethodBuilder::*
+System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1::*
+System.Runtime.CompilerServices.AsyncVoidMethodBuilder::*
+System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder::AwaitOnCompleted
+System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder::AwaitUnsafeOnCompleted
+System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1::AwaitOnCompleted
+System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1::AwaitUnsafeOnCompleted

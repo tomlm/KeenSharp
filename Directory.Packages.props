@@ -1,0 +1,25 @@
+<Project>
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Ownership rules; projects set PatinaStrict=true through KeenSharp.Build.targets. -->
+    <PackageVersion Include="Patina.NET" Version="1.1.0" />
+    <PackageVersion Include="Patina.Annotations" Version="1.1.0" />
+
+    <!-- IL verifier: reads compiled assemblies and their PDBs. -->
+    <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
+
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+
+    <!-- Tests -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The "before" side of the milestone 1 spike: a trimmed copy of the XTerm.NET terminal buffer
+    (https://github.com/tomlm/XTerm.NET, MIT, src/XTerm.NET/Buffer), with its allocation behavior unchanged.
+    See README.md for what was kept and what was cut.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CellBuffer.Baseline</RootNamespace>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The "after" side of the milestone 1 spike: the CellBuffer.Baseline terminal buffer rewritten under strict
+    Patina ownership rules and [assembly: NoGC], with every line in one native slab. The IL verifier runs after
+    every build (see src/KeenSharp.Build).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CellBuffer.NoGC</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <KeenSharpNoGC>true</KeenSharpNoGC>
+  </PropertyGroup>
+
+</Project>
