@@ -4,9 +4,10 @@ using Mono.Cecil;
 namespace KeenSharp.Analyzers.Allocations;
 
 /// <summary>
-/// The managed allocators and pools the analyzer recognizes, read from the embedded <c>recognized-pools.txt</c>. Calls
-/// into them are allowed (they reuse memory) and counted in <see cref="AllocationAnalysis.PoolCalls"/>; a pool member
-/// that allocates on every call is also listed in <c>allocating-members.txt</c>, so KS004 still reports it.
+/// The allocators and pools the analyzer recognizes, managed and native, read from the embedded
+/// <c>recognized-pools.txt</c>. Calls into them are allowed (they reuse memory) and counted in
+/// <see cref="AllocationAnalysis.PoolCalls"/>; a pool member that allocates on every call is also listed in
+/// <c>allocating-members.txt</c>, so KS004 still reports it.
 /// </summary>
 internal sealed class RecognizedPools
 {

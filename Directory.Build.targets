@@ -22,8 +22,11 @@
     <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations> also references KeenSharp.Annotations (for [AllocationFree])
     and runs keensharp-allocations after every build: allocations in [AllocationFree] code are build warnings.
   -->
+  <!-- The project's .keen files, relative to it, outside bin\ and obj\ (a test's scratch projects live under bin\). -->
   <PropertyGroup>
     <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.keen', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
+    <_KeenSharpInRepoKeenFiles>$(_KeenSharpInRepoKeenFiles.Replace('$(MSBuildProjectDirectory)', ''))</_KeenSharpInRepoKeenFiles>
+    <_KeenSharpInRepoKeenFiles>$([System.Text.RegularExpressions.Regex]::Replace('$(_KeenSharpInRepoKeenFiles)', '(?&lt;=^|;)[\\/](bin|obj)[\\/][^;]*', '').Trim(';'))</_KeenSharpInRepoKeenFiles>
     <KeenSharpTooling Condition="'$(KeenSharpTooling)' == '' and ('$(_KeenSharpInRepoKeenFiles)' != '' or '$(KeenSharpCheckAllocations)' == 'true')">true</KeenSharpTooling>
   </PropertyGroup>
 

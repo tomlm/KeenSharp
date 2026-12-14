@@ -46,8 +46,8 @@ public sealed class AllocationAnalysis
     public int MethodsChecked { get; }
 
     /// <summary>
-    /// The calls into recognized allocators and pools in checked code (<c>Pool&lt;T&gt;</c>, <c>Arena</c>,
-    /// <c>ObjectArena&lt;T&gt;</c>, <c>ArrayPool&lt;T&gt;</c>, ...): allowed, and counted so they stay visible.
+    /// The calls into recognized allocators and pools in [AllocationFree] code (<c>Pool&lt;T&gt;</c>, <c>Arena</c>,
+    /// <c>ObjectArena&lt;T&gt;</c>, <c>ArrayPool&lt;T&gt;</c>, KeenSharp.Native, ...): allowed, and counted so they stay visible.
     /// </summary>
     public int PoolCalls { get; }
 

@@ -22,8 +22,8 @@ public static class KeenDiagnostics
     public static readonly DiagnosticDescriptor KEEN002_TakeNotField = new(
         "KEEN002", "'take' needs a field", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
-    // KEEN003 is retired: it reported 'new T[n]' with no allocator under [assembly: NoGC], and the language no longer
-    // has allocation levels. The ID is not reused.
+    // KEEN003 is retired: it reported 'new T[n]' with no allocator in an assembly that forbade GC allocation, and the
+    // language no longer has allocation levels. The ID is not reused.
 
     /// <summary>KEEN004: a consuming method (<c>move this</c>) called on a receiver that is neither <c>move x</c> nor a temporary.</summary>
     public static readonly DiagnosticDescriptor KEEN004_ConsumingReceiver = new(
