@@ -1,0 +1,34 @@
+# The C# samples are plain C#, the way it is written without analyzers (see design.md, "Idiomatic memory-efficient
+# C#"), so Patina is off here. Turn a rule back on to see what it finds: PAT005, for one, flags Router.Pump handing a
+# frame to a Queue<Frame> that does not own it.
+[*.cs]
+dotnet_diagnostic.PAT001.severity = none
+dotnet_diagnostic.PAT002.severity = none
+dotnet_diagnostic.PAT003.severity = none
+dotnet_diagnostic.PAT004.severity = none
+dotnet_diagnostic.PAT005.severity = none
+dotnet_diagnostic.PAT006.severity = none
+dotnet_diagnostic.PAT007.severity = none
+dotnet_diagnostic.PAT008.severity = none
+dotnet_diagnostic.PAT009.severity = none
+dotnet_diagnostic.PAT010.severity = none
+dotnet_diagnostic.PAT011.severity = none
+dotnet_diagnostic.PAT012.severity = none
+dotnet_diagnostic.PAT013.severity = none
+dotnet_diagnostic.PAT014.severity = none
+dotnet_diagnostic.PAT015.severity = none
+dotnet_diagnostic.PAT016.severity = none
+dotnet_diagnostic.PAT017.severity = none
+dotnet_diagnostic.PAT018.severity = none
+dotnet_diagnostic.PAT019.severity = none
+dotnet_diagnostic.PAT021.severity = none
+dotnet_diagnostic.PAT023.severity = none
+dotnet_diagnostic.PAT024.severity = none
+dotnet_diagnostic.PAT025.severity = none
+dotnet_diagnostic.PAT026.severity = none
+dotnet_diagnostic.PAT027.severity = none
+dotnet_diagnostic.PAT028.severity = none
+dotnet_diagnostic.PAT029.severity = none
+dotnet_diagnostic.PAT030.severity = none
+dotnet_diagnostic.PAT031.severity = none
+dotnet_diagnostic.PAT900.severity = none

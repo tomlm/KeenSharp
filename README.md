@@ -76,7 +76,7 @@ Errors land on `.ks` lines: Keen#'s own (`KEEN001`...), and ownership errors fro
 lines too.
 
 ```text
-samples\Keen.Samples\Router.ks(83,17): error PAT002: 'frame' is used after it was moved
+samples\Keen.Samples\Keen\Router.ks(83,17): error PAT002: 'frame' is used after it was moved
 ```
 
 ## Layout
@@ -97,8 +97,8 @@ src/
                               after compile when KeenSharpCheckAllocations is true
   KeenSharp.Testing/          AllocAssert: assert code makes no GC allocations
 samples/
-  Keen.Samples/               Keen# programs in .ks files: patterns #1 (drop), #5 (take), #6 (consuming builder),
-                              and design.md's Router/Frame
+  Keen.Samples/               patterns #1 (drop), #5 (take), #6 (consuming builder) and design.md's Router/Frame,
+                              twice: Keen# in Keen/*.ks, idiomatic C# in CSharp/*.cs
 spike/
   CellBuffer.Baseline/        trimmed copy of the XTerm.NET buffer, allocation behavior unchanged
   CellBuffer.NoGC/            rewrite: one native slab (the name predates dropping the levels)

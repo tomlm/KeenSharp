@@ -498,21 +498,28 @@ public class DiagnosticTests
     public async Task The_Samples_Are_Quiet()
     {
         var directory = Path.Combine(RepositoryRoot(), "samples", "Keen.Samples");
-        var keen = Directory.GetFiles(directory, "*.ks").Select(p => new KeenSource(p, File.ReadAllText(p))).ToList();
+        var keen = Directory.GetFiles(Path.Combine(directory, "Keen"), "*.ks").Select(p => new KeenSource(p, File.ReadAllText(p))).ToList();
         Assert.NotEmpty(keen);
-        var csharp = Directory.GetFiles(directory, "*.cs").Select(File.ReadAllText).ToArray();
+
+        // AssemblyInfo.cs, and the idiomatic C# versions in CSharp/ (Keen/Program.ks runs them too).
+        var csharpPaths = Directory.GetFiles(directory, "*.cs").Concat(Directory.GetFiles(Path.Combine(directory, "CSharp"), "*.cs")).ToArray();
+        var csharp = csharpPaths.Select(File.ReadAllText).ToArray();
         var result = Keen.Lower(keen, csharp);
         Assert.Empty(result.Diagnostics);
 
         var trees = result.Outputs
             .Select(o => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(o.Text, Keen.ParseOptions, o.FileName))
-            .Concat(csharp.Select(c => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c, Keen.ParseOptions)));
+            .Concat(csharpPaths.Select(p => Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(File.ReadAllText(p), Keen.ParseOptions, p)));
         var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
             "Samples", trees, Keen.References,
             new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
                 Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: Microsoft.CodeAnalysis.NullableContextOptions.Enable));
         Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity >= Microsoft.CodeAnalysis.DiagnosticSeverity.Warning));
-        Assert.Empty(await Keen.PatinaAsync(new Built(result, compilation)));
+
+        // Patina checks the Keen# side. The C# side is plain C#, with Patina off (CSharp/.editorconfig).
+        var csharpSide = Path.Combine(directory, "CSharp");
+        Assert.Empty((await Keen.PatinaAsync(new Built(result, compilation)))
+            .Where(d => !d.Location.GetMappedLineSpan().Path.StartsWith(csharpSide, StringComparison.OrdinalIgnoreCase)));
     }
 
     // -----------------------------------------------------------------------------------------------------------------
