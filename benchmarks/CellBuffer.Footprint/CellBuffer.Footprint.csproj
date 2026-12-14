@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Memory-footprint harness for the milestone 1 spike: runs one implementation (baseline, nogc, nativepooled) through a
+    Memory-footprint harness for the milestone 1 spike: runs one implementation (baseline, nogc, pooled, nativepooled) through a
     fixed mixed terminal workload and prints one CSV line of throughput, GC and process-memory numbers.
 
     Runs under the JIT (dotnet run -c Release) and as NativeAOT (dotnet publish -c Release -r win-x64); usage is in
@@ -34,6 +34,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\spike\CellBuffer.Baseline\CellBuffer.Baseline.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.NoGC\CellBuffer.NoGC.csproj" />
+    <ProjectReference Include="..\..\spike\CellBuffer.Pooled\CellBuffer.Pooled.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.NativePooled\CellBuffer.NativePooled.csproj" />
   </ItemGroup>
 
