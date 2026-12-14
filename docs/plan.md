@@ -8,9 +8,10 @@ Dec 13, 2026. Tracks [design.md](design.md) milestones against what is built. Mi
 Every exit criterion is met; see [spike-results.md](spike-results.md).
 
 The design's milestone 1 has grown since the first spike: it now includes explicit allocators and allocator
-lifetime rules. Since the Dec 13 design update, those allocators sit over managed pools by default, the IL check runs at
-the `PooledGC` level, and native allocators are the optional `KeenSharp.Native` (design milestone 6, pulled forward
-because the spike already had them).
+lifetime rules. Since the Dec 13 design update, those allocators sit over managed pools by default, and native
+allocators are the optional `KeenSharp.Native` (design milestone 6, pulled forward because the spike already had them).
+The IL allocation check that milestone 1 built has since left the language (decision 7): it is the optional
+`KeenSharp.Analyzers.Allocations`.
 
 | Design item | Status | Where |
 | --- | --- | --- |
@@ -21,8 +22,8 @@ because the spike already had them).
 | Bump arena | Done | `KeenSharp.Core`: `Arena` over chunks from `ArrayPool<byte>.Shared` (managed); `KeenSharp.Native`: `NativeArena` |
 | Native allocators (design milestone 6, optional) | Done, pulled forward | `KeenSharp.Native`: `NativePool<T>`, `NativeLease<T>`, `NativeArena`, `NativeHeap`, `IAllocator`, `NativeMemoryManager<T>` |
 | Optional generator: `[Allocator<Pool<Buffer>>(...)]` emits the pool field, helpers and Dispose | Not started (optional) | Patina.Generators |
-| IL check at the `PooledGC` level: flags allocations outside recognized pools | Done | `src/KeenSharp.Verifier`: KS001-KS005 at both levels, KS006 (managed pool in a `NoGC` assembly) at the `NoGC` level |
-| One real workload rewritten under these rules | Done, three times | `spike/CellBuffer.NoGC` (one native slab), `spike/CellBuffer.Pooled` (the baseline's line-per-object shape over the managed `Pool<BufferCell>`, `PooledGC`) and `spike/CellBuffer.NativePooled` (the same over `NativePool<BufferCell>`, `NoGC`) |
+| IL check: flags allocations outside recognized pools | Done, then made optional (decision 7) | `src/KeenSharp.Analyzers.Allocations` (was `KeenSharp.Verifier`): KS001-KS005 as warnings in marked members |
+| One real workload rewritten under these rules | Done, three times | `spike/CellBuffer.NoGC` (one native slab), `spike/CellBuffer.Pooled` (the baseline's line-per-object shape over the managed `Pool<BufferCell>`) and `spike/CellBuffer.NativePooled` (the same over `NativePool<BufferCell>`) |
 | Benchmark: flat steady-state allocations, equal or better throughput | Done | [spike-results.md](spike-results.md): BenchmarkDotNet over all four versions, plus JIT and NativeAOT footprint runs |
 | A list of the friction only a compiler fixes | Done | [spike-results.md](spike-results.md), "Friction only a compiler fixes" |
 
@@ -39,78 +40,83 @@ These don't block milestone 2; most become easier or unnecessary once the compil
    arrays inside `Pool<T>` would likely close the gap, at the cost of not building on `ArrayPool` for this type.
 3. **`[MoveSafe]` body checking.** PAT026 checks call sites only; checking that a `[MoveSafe]` generic really never
    copies its `T` is future Patina work (documented in PAT026.md).
-4. **Verifier: allocations hidden behind `[AllowGC]` members in other assemblies.** A NoGC assembly calling
-   `NativeMemoryManager<T>.Create` isn't flagged, because the `[AllowGC]` sits inside `KeenSharp.Native`. Let
-   `[AllowGC]` on a public member make its callers' calls count as allocations (or report them as a new rule).
+4. **Allocation analyzer: allocations inside other assemblies.** The analyzer reads one assembly's IL, so a marked
+   member calling another assembly's method that allocates (such as `NativeMemoryManager<T>.Create`) isn't reported
+   unless that method is on the allocating-members list. Metadata marking which public members allocate would close
+   the gap. Optional tooling, so low priority (decision 7).
 5. **The optional allocator generator.** Not needed so far: each spike type has one pool field and one `Dispose`.
 6. **mimalloc** as an optional `KeenSharp.Native` backend: deferred (it needs a native binary).
 
 ## Milestone 2 onward: notes from the design update
 
-- **Front end:** Razor-style. `.keen` desugars at the token level to marker C# (`__Move`, `__Alloc`, `gc`
-  blocks), stock Roslyn binds and emits, and `#line` maps everything back. No Roslyn fork unless diagnostics
-  demand one.
+- **Front end:** Razor-style. `.keen` desugars at the token level to marker C# (`__Move`, `__Alloc`), stock
+  Roslyn binds and emits, and `#line` maps everything back. No Roslyn fork unless diagnostics demand one.
 - **Patina:** the ownership checker runs on the desugared C#, so milestone 1's Patina work (strict mode,
   allocator rules) carries straight into milestone 2.
-- **Verifier:** step 6 of the pipeline is the existing `keensharp-verify`. `gc { }` blocks will need a
-  marker it can see at block level; today `[AllowGC]` works per member.
-- **Keywords:** `move`, `take`, `gc { }`. `my` and `scope:label` are dropped. Ownership is inferred from types.
+- **Allocation checking** is not a pipeline step (decision 7). The former verifier is the optional
+  `KeenSharp.Analyzers.Allocations`.
+- **Keywords:** `move` and `take`. `my`, `scope:label` and `gc { }` are dropped. Ownership is inferred from types.
 
 ## Sample: binary-trees (Dec 2026)
 
 [benchmarks/BinaryTrees](../benchmarks/BinaryTrees/README.md) is the Benchmarks Game's binary-trees in four forms. The
 first is the target Keen# program, `binarytrees.keen`, which doesn't compile yet. The others are the published fastest
-C# program (the GC baseline), and the `.keen` file lowered by hand at `PooledGC` and at `NoGC`. Both lowerings verify
-clean. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and
+C# program (the GC baseline), and the `.keen` file lowered by hand for the managed backing (`using new Arena()`,
+project `BinaryTrees.PooledGC`) and the native one (`using new NativeArena()`, project `BinaryTrees.NoGC`). Both make
+no GC allocations after warm-up. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and
 tabulates time, CPU, peak working set and GC counts. KeenSharp.Core gained `ObjectArena<T>`, a typed arena of reusable
-objects, which is the `PooledGC` lowering target for owned classes from an arena.
+objects, which is the managed lowering target for owned classes from an arena.
 
 Follow-ups:
 
-1. **Compiler features for `binarytrees.keen`**, all beyond milestone 2 (the README lists them in detail). They
+1. **Compiler features for `binarytrees.keen`**: milestone 2, phase 3 (the README lists them in detail). They
    include owned classes allocated from a scope allocator, constructors run on allocator memory, owned
-   self-referential fields, drop elision for arena values, arena hoisting out of loops, and the `NoGC`
+   self-referential fields, drop elision for arena values, arena hoisting out of loops, and the native
    class-to-struct lowering. They also need an answer to design.md's open question on a callee using its caller's
    allocator (`uses allocator`).
-2. **Verifier: recognize `ObjectArena<T>`.** Add `KeenSharp.ObjectArena`1::*` to `recognized-pools.txt`, so a `NoGC`
-   assembly calling it fails with KS006 the way `Arena` does. It was left out to keep this branch out of
-   `src/KeenSharp.Verifier` while the compiler work changes it. Today a `NoGC` caller isn't flagged: the growth
-   allocations sit behind `[AllowGC]` inside KeenSharp.Core (follow-up 4 above).
-3. **Record the n = 21 measurements** in spike-results.md, or a results page of their own, once they are run on a
-   quiet machine.
+2. **Recognize `ObjectArena<T>` as a pool.** Done: it is in `recognized-pools.txt`.
+3. **Record the n = 21 measurements.** Done (Dec 14, 2026): hyperfine results in the benchmark's README, against
+   like-for-like Rust programs.
 
 ## Decisions
 
 1. **How the workload uses the allocators:** variants that keep the baseline's line-object shape with each line
-   leased from a pool (Dec 13, 2026): `CellBuffer.Pooled` over the managed default (`PooledGC`) and
-   `CellBuffer.NativePooled` over the native pool (`NoGC`).
+   leased from a pool (Dec 13, 2026): `CellBuffer.Pooled` over the managed default and
+   `CellBuffer.NativePooled` over the native pool.
 2. **Where the allocators live** (revised Dec 13, 2026, with the design's "managed by default, native optional"):
-   - **Managed, the default:** `KeenSharp.Core`, Keen#'s core library, at `[assembly: PooledGC]`. `Pool<T>`/`Lease<T>`
+   - **Managed, the default:** `KeenSharp.Core`, Keen#'s core library. `Pool<T>`/`Lease<T>`
      over `ArrayPool<T>` and `Arena` over pooled byte chunks. v1 adds no custom memory management to the default path.
    - **Native, optional:** `KeenSharp.Native` (`NativePool<T>`, `NativeLease<T>`, `NativeArena`, `NativeHeap`,
-     `IAllocator`, `NativeMemoryManager<T>`), at `[assembly: NoGC]`. It references `KeenSharp.Core` for the one
+     `IAllocator`, `NativeMemoryManager<T>`). It references `KeenSharp.Core` for the one
      `DebugGuards` switch.
    - Patina.Runtime stays a set of annotated wrappers over standard .NET pooling, and its pools are recognized by the
-     verifier. Patina is at 1.2.0.
+     allocation analyzer. Patina is at 1.2.0.
 3. **Allocator API vocabulary:** `pool.New()`/`TryNew()`, not `Rent()`/`Return()` (Dec 13, 2026). Keen# releases
    values when they go out of scope, so the API only names creation; `Dispose()` is the hook `using` (and later the
    compiler) calls to return the slot. It matches the design's `pool.New()` and lowers directly from `new T()`.
 
-4. **Verifier levels** (Dec 13, 2026): the assembly attribute declares the level, `[assembly: PooledGC]` (default
+4. **Verifier levels** (Dec 13, 2026; superseded by decision 7): the assembly attribute declares the level, `[assembly: PooledGC]` (default
    target) or `[assembly: NoGC]` (opt-in); both is KS000, neither is unchecked unless `--all` (which checks at
    `PooledGC`). KS001-KS005 run at both levels; KS006 rejects calls into recognized managed pools
    (`recognized-pools.txt`) at `NoGC` only. `MemoryPool<T>.Rent` and CommunityToolkit's `MemoryOwner<T>.Allocate`
    allocate an owner object per call, so they are KS004 at both levels rather than allowed pool calls.
-5. **Build property:** `<KeenSharpVerifyLevel>PooledGC|NoGC</KeenSharpVerifyLevel>` replaces `<KeenSharpNoGC>`. It turns
+5. **Build property** (superseded by decision 7): `<KeenSharpVerifyLevel>PooledGC|NoGC</KeenSharpVerifyLevel>` replaces `<KeenSharpNoGC>`. It turns
    the tooling on (annotations, strict Patina, verifier) and tells the verifier which level to expect; the attribute
    stays the source of truth, and a mismatch fails the build (KS000).
 6. **Managed pool backing:** each `Pool<T>` rents from a private `ArrayPool<T>.Create(slotLength, capacity)`, not
    `ArrayPool<T>.Shared`: the private pool keeps every returned array, so a steady state of up to `Capacity` leases
    never allocates, and nothing outside can return into it. Double returns are caught by a per-slot return count
    carried in the lease (always on, allocation-free).
+7. **Allocation verification leaves the language** (Dec 14, 2026). The language is C# plus `move`, `take` and
+   `using new` / `new(x)`. There are no levels (`[assembly: PooledGC]`, `[assembly: NoGC]`), no `[AllowGC]` and no
+   `gc { }`: GC allocations are allowed anywhere, as in C#. Managed or native is chosen only where memory is allocated
+   (`using new Arena()` or `using new NativeArena()`), which is where the speed comes from. The IL verifier becomes the
+   optional `KeenSharp.Analyzers.Allocations`, which warns about GC allocations in members and types marked
+   `[AllocationFree]` and is turned on per project with `<KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>`.
+   KS006 and the level checks are gone. Ownership checking (Patina strict, as errors) is unchanged.
 
 ## Housekeeping
 
 - Commit the `milestone1-spike` branch and open a PR; CI runs on it for the first time.
 - design.md, Naming: the taglines still include "Scope decides.". (The earlier notes about Patina.Runtime as the
-  allocators' home, the duplicated NoGC sentence and the `` `m``ove `` typo were fixed by the Dec 13 design update.)
+  allocators' home, the duplicated sentence about the zero-GC marker and the `` `m``ove `` typo were fixed by the Dec 13 design update.)

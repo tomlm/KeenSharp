@@ -8,19 +8,20 @@ lower owned classes with compiler-written drops; resolve `new` by scope.
 1. **Samples:** the Router/Frame example from design.md, and the patterns in [patterns.md](patterns.md) that milestone 2
    covers: #1 (RAII/drop), #2 (use after move), #5 (`take`), #6 (consuming builder).
 2. **The terminal:** `CellBuffer.Pooled` rewritten as `.keen` (`spike/CellBuffer.Keen`). It passes the same behavior
-   tests and differential fuzzer as the hand-written version, verifies at `PooledGC`, and benchmarks alongside it.
+   tests and differential fuzzer as the hand-written version, allocates nothing in steady state, and benchmarks
+   alongside it.
 
 ## Architecture
 
 ```text
-.keen ──desugar──▶ marker C# ──bind (Roslyn)──▶ semantic model ──lower──▶ obj/keen/*.keen.cs ──Csc──▶ IL ──verify
+.keen ──desugar──▶ marker C# ──bind (Roslyn)──▶ semantic model ──lower──▶ obj/keen/*.keen.cs ──Csc──▶ IL
           (tokens, #line)              (+ .cs files, references)    (CSharpSyntaxRewriter)   (Patina runs here)
 ```
 
 - **`src/KeenSharp.Compiler`** (net10.0 library): the desugarer, the binder setup, the lowering rewriter, and
   Keen#-specific diagnostics. Pure functions over text and a `CSharpCompilation`, so tests can run it in memory.
 - **`src/KeenSharp.Compiler.Cli`** (`keensharp`): `keensharp compile <files.keen> --ref <...> --cs <...> --out <dir>`.
-  It runs out of process, like `keensharp-verify`, so the Roslyn it loads never conflicts with the one hosting MSBuild.
+  It runs out of process, like `keensharp-allocations`, so the Roslyn it loads never conflicts with the one hosting MSBuild.
 - **Build integration** (`KeenSharp.Build.targets`): `.keen` files become `KeenCompile` items. Before `CoreCompile`,
   an incremental target runs `keensharp compile` with the project's references and other `.cs` files, writes
   `obj/<config>/keen/*.keen.cs` (not `.g.cs`; see [Phase 1 as built](#phase-1-as-built)), and adds them to `Compile`. `.cs` and `.keen` files share a project.
@@ -42,7 +43,6 @@ Everything else in a `.keen` file is C# and passes through unchanged.
 | Types with Patina `[Owned]` (`Lease<T>`, `Pool<T>`, `Arena`, ...) | Owned, as in C# today. |
 | `move x` | Transfer ownership out of a local, parameter or field (on a field it is the same as `take`); the source is empty afterwards. |
 | `take this.f` | Move out of a field, leaving it empty. |
-| `gc { ... }` | Statements that may allocate on the GC heap; declarations inside stay visible after the block. |
 | `using new Pool<T>(...);` | An unnamed allocator. In a class body it belongs to each instance; in a block, to the rest of the block. It routes `new` for the types it serves. |
 | `using Pool<T> name = new(...);` | The same, named, so code can talk to the allocator. |
 | `new T[n]`, `new(x) T[n]` | Allocates from the nearest allocator that serves `T[]`, or from `x`. |
@@ -50,7 +50,7 @@ Everything else in a `.keen` file is C# and passes through unchanged.
 
 ## Lowering rules
 
-The lowered C# is ordinary, readable C# that Patina strict and the verifier check.
+The lowered C# is ordinary, readable C# that Patina strict checks.
 
 1. **Moves are takes.** `move x` and `take this.f` lower to `global::Patina.Own.Take(ref x)`. The source is left at
    `default`, so dropping it later does nothing. Patina already understands `Own.Take`. This replaces Rust-style drop
@@ -76,9 +76,8 @@ The lowered C# is ordinary, readable C# that Patina strict and the verifier chec
    owned array. Resolution order follows design.md: an explicit `new(x)`, then the innermost block allocator, then
    class allocators, otherwise the default. The default for owned arrays is `ArrayPool<T>.Shared`.
    - **Library change:** `Pool<T>.New(int length)` returns a lease of `length <= SlotLength` elements.
-9. **`gc { ... }`** lowers to its statements between `global::KeenSharp.Gc.Begin();` and `global::KeenSharp.Gc.End();`.
-   These are no-op inlined calls. The verifier exempts the IL between them, the block form of `[AllowGC]`, and counts
-   each region as an `[AllowGC]` site.
+9. *(Removed Dec 14, 2026.)* `gc { ... }` lowered to `Gc.Begin()`/`Gc.End()` markers that the allocation verifier
+   exempted. It left the language with allocation verification ([plan.md](plan.md), decision 7).
 10. **Consuming methods** (`move this`): the method body is wrapped in `try { ... } finally { this.Dispose(); }`. Fields
     the body moved out with `take` are already empty. A call site's receiver must be `move x` (lowered by rule 1) or a
     temporary.
@@ -89,7 +88,7 @@ The lowered C# is ordinary, readable C# that Patina strict and the verifier chec
 | --- | --- |
 | KEEN001 | Syntax error in a Keen# form (for example `move` on an expression that isn't a variable or field) |
 | KEEN002 | `take` on something other than a field |
-| KEEN003 | `new T[n]` where no allocator serves `T[]` and the project's level forbids the default (none at `PooledGC`) |
+| KEEN003 | Retired (Dec 14, 2026). It reported `new T[n]` with no allocator in a `NoGC` assembly; the levels are gone |
 | KEEN004 | A consuming method called on a receiver that is neither `move x` nor a temporary |
 | KEEN005 | Two unnamed allocators serving the same type in one scope (design.md, "Named and unnamed allocators") |
 | KEEN006 | An owned local or parameter handed to a new owner without `move`: an argument to an owning parameter, or a value stored in an owned field (added in phase 1, see [Patina interplay](#patina-interplay)) |
@@ -102,7 +101,7 @@ Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) 
 ## Special-cased .NET types
 
 design.md ("Special-cased .NET types") lists the .NET types Keen# treats specially, so ordinary C# keeps working and
-`gc { }` stays rare. Milestone 2 takes the ones that need only the compiler and `KeenSharp.Core`; the rest need the
+memory-efficient code needs no extra syntax. Milestone 2 takes the ones that need only the compiler and `KeenSharp.Core`; the rest need the
 core library or struct closures and wait for milestone 3.
 
 | design.md | Milestone 2 |
@@ -111,18 +110,18 @@ core library or struct closures and wait for milestone 3.
 | `IDisposable`: an owned type's drop calls `Dispose()` | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
 | `Span<T>`/`ReadOnlySpan<T>` are borrows | Already true: they are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
 | `IMemoryOwner<T>` and `Memory<T>` | Phase 2. `OwnedArray<T>` implements `IMemoryOwner<T>`; an `IMemoryOwner<T>` from C# is owned in `.keen` code (it is `IDisposable`, so the rule above covers it) |
-| `params T[]` calls use a `params ReadOnlySpan<T>` overload | Already C# 13 overload resolution. The verifier reports the calls that still build an array (KS003) |
-| `throw new X(...)` exempt | Already the verifier's behavior (KS001 allows an exception that flows straight to `throw`) |
+| `params T[]` calls use a `params ReadOnlySpan<T>` overload | Already C# 13 overload resolution. The optional allocation analyzer reports calls that still build an array (KS003) in marked members |
+| `throw new X(...)` exempt | Already the allocation analyzer's behavior (KS001 allows an exception that flows straight to `throw`) |
 | String `+`, interpolation and `KString` | Milestone 3 (core library) |
 | `new List<T>()` and other BCL collections | Milestone 3 (owned collections) |
-| Lambdas, `foreach` over interfaces, `async`, events | Milestone 3 (struct closures); the verifier reports them today |
-| Boxing | The verifier reports it (KS002); the quick fix is IDE work (milestone 5) |
+| Lambdas, `foreach` over interfaces, `async`, events | Milestone 3 (struct closures); until then they allocate as in C#, and the analyzer reports them in marked members |
+| Boxing | Allowed; the analyzer reports it in marked members (KS002); the quick fix is IDE work (milestone 5) |
 
 ## Phases
 
 1. **Phase 1, front end and owned classes** (done, Dec 2026; see [Phase 1 as built](#phase-1-as-built)):
    - the compiler skeleton, CLI and build integration, with `#line` mapping;
-   - `move`/`take`, owned classes, local drops, overwrite drops (rules 1–5), and `gc { }` with verifier support (rule 9);
+   - `move`/`take`, owned classes, local drops, overwrite drops (rules 1–5), and `gc { }` with verifier support (rule 9, since removed);
    - samples: patterns #1, #2, #5, and a reduced Router/Frame without `using new`.
 2. **Phase 2, structs, arrays and allocators** (done, Dec 2026; see [Phase 2 as built](#phase-2-as-built)):
    - owned structs, owned arrays, allocator declarations and `new` resolution (rules 5–8), and consuming methods (rule 10);
@@ -132,8 +131,8 @@ core library or struct closures and wait for milestone 3.
    - the terminal port, `spike/CellBuffer.Keen`, with its tests and benchmarks.
 3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.keen` benchmark):
    - **`new C(...)` routed by scope.** With an arena in scope that serves class instances, `new C(args)` lowers to
-     a constructor run on memory from the arena: `ObjectArena<C>`-style recycled instances at `PooledGC`, and at
-     `NoGC` a struct-handle lowering of the class (the class becomes a struct; references become `C*` handles into
+     a constructor run on memory from the arena: `ObjectArena<C>`-style recycled instances with a managed `Arena`, and with a
+     `NativeArena` a struct-handle lowering of the class (the class becomes a struct; references become `C*` handles into
      a `NativeArena`), as `BinaryTrees.PooledGC` and `BinaryTrees.NoGC` do by hand today. Constructors run on reused
      memory, so they must assign every field (the compiler zeroes fields the constructor doesn't assign).
    - **Owned self-referential fields** (`TreeNode? left, right` in `TreeNode`): legal, since ownership is a tree.
@@ -145,7 +144,7 @@ core library or struct closures and wait for milestone 3.
      is none.
    - **Hoisting.** `using new Arena();` inside a loop body lowers to one arena declared before the loop and `Reset()`
      at the end of each iteration, so the chunks are reused, as the hand-written lowerings do.
-   - Exit: `binarytrees.keen` compiles at `PooledGC` and, with `NativeArena`, at `NoGC`; its output matches
+   - Exit: `binarytrees.keen` compiles with `Arena` and, changing that one line, with `NativeArena`; its output matches
      `expected/`; and `run-hyperfine.ps1` times the compiler's output next to the hand-lowered programs and Rust.
 
 ## Not in milestone 2
@@ -161,7 +160,7 @@ Phase 1 is in `src/KeenSharp.Compiler`, `src/KeenSharp.Compiler.Cli`, `src/KeenS
 
 ### Using it
 
-- **Build:** `.keen` files in a project that sets `<KeenSharpVerifyLevel>` are `KeenCompile` items (all `**/*.keen`;
+- **Build:** `.keen` files in a project that imports `KeenSharp.Build.targets` are `KeenCompile` items (all `**/*.keen`;
   `EnableDefaultKeenCompileItems=false` turns the glob off). The `KeenSharpCompile` target runs after `BeforeCompile`
   (so the SDK's own generated `Compile` items, such as global usings, are bound too), is incremental (`.keen` files,
   the other `Compile` items, `@(ReferencePath)`, the compiler and the options are its inputs), and writes
@@ -184,12 +183,10 @@ Phase 1 is in `src/KeenSharp.Compiler`, `src/KeenSharp.Compiler.Cli`, `src/KeenS
 | 3 | `void Keep(Res r) { ... }` | `void Keep([global::Patina.Owns] Res r) { try { ... } finally { r?.Dispose(); } }` |
 | 4 | `_value = move value;` | `global::KeenSharp.Drop.Replace(ref _value, global::Patina.Own.Move(ref value));` |
 | 5 | `class Holder { Res _value; }` | `[global::Patina.Owned] class Holder : global::System.IDisposable { [global::Patina.Owns] Res _value; public virtual void Dispose() { global::Patina.Own.Take(ref this._value)?.Dispose(); } }` |
-| 9 | `gc { var c = new HttpClient(); }` | `global::KeenSharp.Gc.Begin(); var c = new HttpClient(); global::KeenSharp.Gc.End();` |
 
 `KeenSharp.Core` gained `Drop.Replace<[MoveSafe] T>([AllowNull, NotNullIfNotNull(nameof(value))] ref T slot, [Owns] T value)
-where T : IDisposable?` (stores, then drops the old value through a constrained call; the verifier accepts it, no box)
-and `Gc.Begin()`/`Gc.End()`. The verifier skips the IL between `Gc.Begin()` and `Gc.End()` and lists each region as an
-`[AllowGC]` site.
+where T : IDisposable?` (stores, then drops the old value through a constrained call, no box). It also gained `Gc.Begin()`/`Gc.End()` for
+`gc { }`, removed on Dec 14, 2026 with the rest of allocation verification.
 
 ### Where phase 1 differs from the spec above, and why
 
@@ -209,7 +206,6 @@ and `Gc.Begin()`/`Gc.End()`. The verifier skips the IL between `Gc.Begin()` and 
   `b`'s initializer throws. An owned local declared without an initializer starts as `default!`.
 - **Rule 4 covers fields only.** Array elements are phase 2. Reassigning an owned *local* stays a plain assignment:
   Patina reports overwriting a live owned local (PAT001), and assigning after a `move` is fine.
-- **An embedded `gc { }`** (`if (debug) gc { ... }`) keeps its braces, so the whole block stays under the `if`.
 - **`take this`/`move this`** is KEEN001 for now: consuming methods are phase 2.
 
 ### `#line` mapping
@@ -269,9 +265,7 @@ helper and the pragmas could go.
   C#.
 - A partial owned class split across files gets its `Dispose` in its first declaration, and drops the owned fields of
   its `.keen` parts only.
-- The `gc { }` exemption covers the method's own IL: a lambda declared in the block is a separate method and is
-  checked.
-- `move`/`take` are keywords only before an identifier or `this`, and `gc` only before `{`: a type named `move` used in
+- `move`/`take` are keywords only before an identifier or `this`: a type named `move` used in
   a declaration (`move x;`) would be misread.
 
 ## Phase 2 as built
@@ -297,7 +291,7 @@ rules), `src/KeenSharp.Core` (`OwnedArray<T>`, `OwnerArray<T>`, `Pool<T>.New(int
 | A `Dispose` that walks the ring, returns the ring, then disposes the pool | The compiler-written drop; the hand-written `Dispose` only decrements the live count |
 | `Rebuild`: return each old lease, return the old ring, dispose the old pool, in that order | `_lines = move lines; pool = move newPool;`: each assignment drops the old value, in statement order |
 
-It verifies at `PooledGC` (96 methods, 0 violations, no `[AllowGC]` site; the hand-written `Pooled` has 90 methods)
+It is clean under the allocation check (96 methods, 0 violations, nothing exempted; the hand-written `Pooled` has 90 methods)
 under strict Patina with no pragma beyond the drop pragmas phase 1 already emits. `tests/CellBuffer.Tests` runs it as
 a fifth implementation (`Buffers.Keen`): the 18 behavior tests, the differential fuzzer against the baseline (40
 seeds × 500 operations, with the one-lease-per-line check after every step), and `KeenAllocationTests`, the
@@ -351,8 +345,8 @@ lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked
 `AsSpan()`, `AsSpan(start)`, `AsSpan(start, length)`, `Slice` for ranges, a `Span<T>.Enumerator` for `foreach`;
 `IMemoryOwner<T>`), `OwnerArray<T>` (the same over owned elements; `Dispose` drops each element with
 `Drop.Replace(ref items[i], default!)`, a constrained call with no box), and `Pool<T>.New(int length)` /
-`TryNew(int, out Lease<T>)`. The verifier lists `OwnedArray<T>` and `OwnerArray<T>` as recognized managed pools, so
-`NoGC` rejects them (KS006) and `PooledGC` accepts them.
+`TryNew(int, out Lease<T>)`. The allocation analyzer lists `OwnedArray<T>` and `OwnerArray<T>` as recognized pools, so
+it doesn't report them.
 
 ### Where phase 2 differs from the spec above, and why
 
@@ -364,7 +358,7 @@ lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked
 - **`new T[n]` is lowered where an owned array is expected, not everywhere.** The spec routes every `new T[n]`. As
   built, it becomes an owned array when it initializes or is assigned to an owned array, is passed to an owned-array
   parameter, or is returned from a method returning one. Elsewhere (an argument to a C# method taking `byte[]`) it stays
-  a GC array, so C# APIs keep working, and the verifier reports the allocation (KS001) outside `gc { }`.
+  a GC array, so C# APIs keep working; the optional analyzer reports it (KS001) in marked members.
 - **Owned arrays read like arrays, with a span-shaped surface.** `Length`, `a[i]` (by `ref`), ranges, `foreach` and
   `AsSpan(...)` work the same before and after lowering. Array-only APIs (`Array.Clear(a)`, `a.CopyTo(...)`, passing `a`
   where a `T[]` or `Span<T>` is expected) don't; write `a.AsSpan()`. The binding compilation still sees `T[]`, so
@@ -378,8 +372,6 @@ lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked
 - **What an allocator serves.** `KeenSharp.Pool<T>` serves `T[]`. Any other `using new X(...)` is still an owned
   field or local, dropped after the owned values, but serves nothing until phase 3 (`Arena` serving `new C(...)`). In
   a block, a named `using` of a type that serves nothing is a C# `using` declaration, as before.
-- **The level for KEEN003 comes from the code.** The compiler reads `[assembly: NoGC]` from the binding compilation,
-  so the CLI needs no level option.
 - **KEEN005** is reported at the later declaration when two allocators in one class body, or declared directly in one
   block, serve the same type and either is unnamed. Two named class allocators make a plain `new T[n]` ambiguous: KEEN005
   at the `new`. Two named allocators in nested blocks don't conflict (the inner one shadows).
