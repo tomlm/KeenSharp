@@ -5,6 +5,11 @@ the build on violations. Members and types marked `[AllowGC]` are skipped, along
 them (lambdas, local functions, iterator and async state machines), and every `[AllowGC]` site is listed in the
 verifier's summary.
 
+Keen#'s `gc { ... }` block is the statement-level form: it lowers to its statements between `KeenSharp.Gc.Begin()` and
+`KeenSharp.Gc.End()`, and the verifier skips the IL between the two calls (nesting included). Each block is listed as
+an `[AllowGC]` site, for example `[AllowGC] Keen.Samples.Router.Pump: gc { } block (Router.keen:78)`. A lambda
+declared inside the block compiles to its own method and is not covered.
+
 ## Levels
 
 | Level | Attribute | Promise | Rules |
