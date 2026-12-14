@@ -5,9 +5,9 @@
 // a variable ('b.Url(...)') it is only a borrow of 'b'. The call site needs no 'move': after 'var r = b.Build();',
 // using 'b' is an error (Patina's PAT002, at the .ks line), so the reuse bug the C# version allows can't compile.
 //
-// The body is a plain 'byte[]' written with 'new(Pools.Bodies)': an app-wide pool, like design.md's AppPools. A
-// class-scoped 'using new Pool<byte>' in the builder would not do, because its buffers can't leave the builder and
-// Build hands the body to the request.
+// The body is a plain 'byte[]' written with 'new(Pools.Bodies)': an app-wide pool, like design.md's AppPools. A pool in
+// a field of the builder would not do: it drops with the builder when Build returns, and a pool must outlive what it
+// hands out (Patina's PAT025), while the body goes on with the request.
 using System;
 using KeenSharp;
 using Patina;

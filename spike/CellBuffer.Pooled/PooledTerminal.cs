@@ -17,7 +17,7 @@ namespace CellBuffer.Pooled;
 /// </para>
 /// <code>
 /// class Line { BufferCell[cols] cells; bool wrapped; ... }
-/// class TerminalBuffer { using new Pool&lt;Line&gt;(capacity, cols); Ring&lt;Line&gt; lines; ... }
+/// class TerminalBuffer { Pool&lt;BufferCell&gt; pool = new(capacity, cols); Ring&lt;Line&gt; lines; ... new(pool) BufferCell[cols] ... }
 /// </code>
 /// <para>
 /// Where the baseline writes <c>new BufferLine(cols)</c>, this calls <c>pool.New()</c>. Where the baseline lets a line go

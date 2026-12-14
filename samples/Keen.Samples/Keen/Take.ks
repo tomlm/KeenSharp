@@ -1,9 +1,9 @@
 // Pattern #5, Option::take / mem::replace: 'take' moves a value out of a field and leaves the field empty, in one step.
 // Assigning to an owned field drops what it held.
 //
-// The buffers are plain 'byte[]' written with 'new': the pool in Run serves them. 'new(pool) byte[16]' allocates from
-// an allocator this scope borrows rather than owns, so the buffer can outlive the connection that made it (TakeBuffer
-// hands one out); it goes back to the pool when its owner drops it, wherever that is.
+// The buffers are plain 'byte[]' from the pool in Run: 'new(pool) byte[16]' names it. The connection borrows the pool
+// rather than owning it, so a buffer can outlive the connection that made it (TakeBuffer hands one out); it goes back
+// to the pool when its owner drops it, wherever that is.
 using System;
 using KeenSharp;
 
@@ -32,7 +32,7 @@ public static class TakeSample
     public static void Run()
     {
         Console.WriteLine("#5 take: move out of a field, leaving it empty");
-        using Pool<byte> pool = new(capacity: 3, slotLength: Connection.BufferSize);   // named, to report InUse
+        var pool = new Pool<byte>(capacity: 3, slotLength: Connection.BufferSize);   // an owned local: drops at the end of Run
         {
             var connection = new Connection(in pool);
             var buffer = connection.TakeBuffer();

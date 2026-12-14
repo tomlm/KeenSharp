@@ -1,5 +1,5 @@
-// binary-trees with native backing: binarytrees.ks with `using new NativeArena()`, lowered by hand as the Keen#
-// compiler should lower it with a native allocator in scope. Comments name the Keen# construct each piece comes from.
+// binary-trees with native backing: binarytrees.ks with its arenas created as `new NativeArena()`, lowered by hand as
+// the Keen# compiler should lower it for a native arena. Comments name the Keen# construct each piece comes from.
 //
 // How it allocates: design.md's "owned class with a native allocator in scope → struct handle over native memory".
 // TreeNode becomes an unmanaged struct, a node handle is a TreeNode* into a KeenSharp.Native NativeArena (chunks of
@@ -38,8 +38,9 @@ internal unsafe struct TreeNode
         => node->_left == null ? 1 : 1 + ItemCheck(node->_left) + ItemCheck(node->_right);
 
     /// <summary>
-    /// <c>BottomUpTree(int depth) uses allocator</c>: the caller's arena arrives as a hidden <c>ref</c> parameter.
-    /// The arguments are evaluated before the node is allocated, as <c>new TreeNode(a, b)</c> evaluates them first.
+    /// <c>BottomUpTree&lt;TArena&gt;(ref TArena a, int depth)</c>, with the concrete arena: the caller's arena arrives as a
+    /// <c>ref</c> parameter. The arguments are evaluated before the node is allocated, as <c>new(a) TreeNode(l, r)</c>
+    /// evaluates them first.
     /// </summary>
     internal static TreeNode* BottomUpTree(ref NativeArena alloc, int depth)
     {
@@ -73,7 +74,7 @@ public static unsafe class Program
 
         BenchHost.WriteLine(output, BenchHost.Stretch(maxDepth + 1, StretchCheck(maxDepth + 1)));
 
-        // `using new NativeArena();` at Main's scope: the long-lived tree's nodes, freed when Main returns.
+        // `var longLived = new NativeArena();` at Run's scope: the long-lived tree's nodes, freed when Run returns.
         var longLivedArena = new NativeArena();
         try
         {
@@ -110,7 +111,7 @@ public static unsafe class Program
         }
     }
 
-    /// <summary><c>{ using new NativeArena(); stretchCheck = TreeNode.BottomUpTree(depth).ItemCheck(); }</c></summary>
+    /// <summary><c>{ var stretch = new NativeArena(); stretchCheck = TreeNode.BottomUpTree(ref stretch, depth).ItemCheck(); }</c></summary>
     internal static int StretchCheck(int depth)
     {
         var arena = new NativeArena();
@@ -129,7 +130,7 @@ public static unsafe class Program
 
     /// <summary>
     /// One worker's trees: every <paramref name="workers"/>-th tree of every depth. The loop body's
-    /// <c>using new NativeArena();</c> is hoisted to one arena for the worker, reset where the block ends.
+    /// <c>var arena = new NativeArena();</c> is hoisted to one arena for the worker, reset where the body ends.
     /// </summary>
     internal static void Worker(int worker, int workers, int maxDepth, Span<int> checks)
     {
