@@ -1,6 +1,7 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Engines;
 using B = CellBuffer.Baseline;
+using K = CellBuffer.Keen;
 using N = CellBuffer.NoGC;
 using NP = CellBuffer.NativePooled;
 using P = CellBuffer.Pooled;
@@ -28,8 +29,9 @@ internal static class Screen
 }
 
 /// <summary>
-/// Base for a baseline, NoGC, pooled (managed) and native-pooled comparison: all four buffers live for the whole run, so each benchmark measures the
-/// steady state of one operation.
+/// Base for a baseline, NoGC, pooled (managed), native-pooled and Keen# comparison: all five buffers live for the whole
+/// run, so each benchmark measures the steady state of one operation. Keen is CellBuffer.Pooled written in Keen#
+/// (spike/CellBuffer.Keen), so its rows sit next to Pooled's.
 /// </summary>
 [MemoryDiagnoser]
 public abstract class PairBenchmark
@@ -38,6 +40,7 @@ public abstract class PairBenchmark
     protected N.TerminalGrid Grid;
     protected P.PooledTerminal Pooled;
     protected NP.NativePooledTerminal NativePooled;
+    protected K.KeenTerminal Keen;
 
     [GlobalSetup]
     public virtual void Setup()
@@ -46,6 +49,7 @@ public abstract class PairBenchmark
         Grid = new N.TerminalGrid(Screen.Cols, Screen.Rows, Screen.Scrollback);
         Pooled = new P.PooledTerminal(Screen.Cols, Screen.Rows, Screen.Scrollback);
         NativePooled = new NP.NativePooledTerminal(Screen.Cols, Screen.Rows, Screen.Scrollback);
+        Keen = new K.KeenTerminal(Screen.Cols, Screen.Rows, Screen.Scrollback);
     }
 
     [GlobalCleanup]
@@ -54,6 +58,7 @@ public abstract class PairBenchmark
         Grid.Dispose();
         Pooled.Dispose();
         NativePooled.Dispose();
+        Keen.Dispose();
     }
 }
 
@@ -70,6 +75,9 @@ public class WriteScreen : PairBenchmark
     public void Pooled_Print() => Pooled.Print(Screen.FullScreenText, P.AttributeData.Default);
 
     [Benchmark]
+    public void Keen_Print() => Keen.Print(Screen.FullScreenText, K.AttributeData.Default);
+
+    [Benchmark]
     public void NativePooled_Print() => NativePooled.Print(Screen.FullScreenText, NP.AttributeData.Default);
 }
 
@@ -83,6 +91,7 @@ public class ScrollAtCapacity : PairBenchmark
         Grid.ScrollUp(Screen.Scrollback + Screen.Rows);
         Pooled.ScrollUp(Screen.Scrollback + Screen.Rows);
         NativePooled.ScrollUp(Screen.Scrollback + Screen.Rows);
+        Keen.ScrollUp(Screen.Scrollback + Screen.Rows);
     }
 
     [Benchmark(Baseline = true)]
@@ -93,6 +102,9 @@ public class ScrollAtCapacity : PairBenchmark
 
     [Benchmark]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(1);
+
+    [Benchmark]
+    public void Keen_ScrollUp() => Keen.ScrollUp(1);
 
     [Benchmark]
     public void NativePooled_ScrollUp() => NativePooled.ScrollUp(1);
@@ -113,10 +125,12 @@ public class ScrollBeforeCapacity : PairBenchmark
         Grid.Dispose();
         Pooled.Dispose();
         NativePooled.Dispose();
+        Keen.Dispose();
         Baseline = new B.TerminalBuffer(Screen.Cols, Screen.Rows, Lines);
         Grid = new N.TerminalGrid(Screen.Cols, Screen.Rows, Lines);
         Pooled = new P.PooledTerminal(Screen.Cols, Screen.Rows, Lines);
         NativePooled = new NP.NativePooledTerminal(Screen.Cols, Screen.Rows, Lines);
+        Keen = new K.KeenTerminal(Screen.Cols, Screen.Rows, Lines);
     }
 
     [Benchmark(Baseline = true, OperationsPerInvoke = Lines)]
@@ -127,6 +141,9 @@ public class ScrollBeforeCapacity : PairBenchmark
 
     [Benchmark(OperationsPerInvoke = Lines)]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(Lines);
+
+    [Benchmark(OperationsPerInvoke = Lines)]
+    public void Keen_ScrollUp() => Keen.ScrollUp(Lines);
 
     [Benchmark(OperationsPerInvoke = Lines)]
     public void NativePooled_ScrollUp() => NativePooled.ScrollUp(Lines);
@@ -142,6 +159,7 @@ public class ScrollRegion : PairBenchmark
         Grid.SetScrollRegion(1, Screen.Rows - 2);
         Pooled.SetScrollRegion(1, Screen.Rows - 2);
         NativePooled.SetScrollRegion(1, Screen.Rows - 2);
+        Keen.SetScrollRegion(1, Screen.Rows - 2);
     }
 
     [Benchmark(Baseline = true)]
@@ -152,6 +170,9 @@ public class ScrollRegion : PairBenchmark
 
     [Benchmark]
     public void Pooled_ScrollUp() => Pooled.ScrollUp(1);
+
+    [Benchmark]
+    public void Keen_ScrollUp() => Keen.ScrollUp(1);
 
     [Benchmark]
     public void NativePooled_ScrollUp() => NativePooled.ScrollUp(1);
@@ -170,6 +191,9 @@ public class ScrollDown : PairBenchmark
     public void Pooled_ScrollDown() => Pooled.ScrollDown(1);
 
     [Benchmark]
+    public void Keen_ScrollDown() => Keen.ScrollDown(1);
+
+    [Benchmark]
     public void NativePooled_ScrollDown() => NativePooled.ScrollDown(1);
 }
 
@@ -186,6 +210,9 @@ public class EraseScreen : PairBenchmark
     public void Pooled_EraseInDisplay() => Pooled.EraseInDisplay(2);
 
     [Benchmark]
+    public void Keen_EraseInDisplay() => Keen.EraseInDisplay(2);
+
+    [Benchmark]
     public void NativePooled_EraseInDisplay() => NativePooled.EraseInDisplay(2);
 }
 
@@ -199,6 +226,7 @@ public class Resize : PairBenchmark
         Grid.ScrollUp(Screen.Scrollback);
         Pooled.ScrollUp(Screen.Scrollback);
         NativePooled.ScrollUp(Screen.Scrollback);
+        Keen.ScrollUp(Screen.Scrollback);
     }
 
     [Benchmark(Baseline = true)]
@@ -220,6 +248,13 @@ public class Resize : PairBenchmark
     {
         Pooled.Resize(200, 50);
         Pooled.Resize(Screen.Cols, Screen.Rows);
+    }
+
+    [Benchmark]
+    public void Keen_Resize()
+    {
+        Keen.Resize(200, 50);
+        Keen.Resize(Screen.Cols, Screen.Rows);
     }
 
     [Benchmark]

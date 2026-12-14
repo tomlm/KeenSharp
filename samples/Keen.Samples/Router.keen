@@ -1,110 +1,138 @@
-// The Router/Frame example from design.md, reduced to milestone 2, phase 1: an explicit KeenSharp.Pool<byte> instead of
-// 'using new' (allocators are phase 2), a linked queue instead of an owned array, and no socket. Nothing here has a
+// The Router/Frame example from design.md, with its class-scoped 'using new' allocator: every frame's buffer comes
+// from the router's pool and goes back to it when the frame drops, wherever the frame went. Nothing here has a
 // hand-written Dispose, a try/finally, a double-return guard or a 'frame = default'.
+//
+// Two differences from design.md, both because of what milestone 2 covers:
+//   - A frame's buffer is a 'byte[]' (an owned array from the pool) instead of a pooled 'Buffer' class, and Frame is a
+//     struct: owned classes from an allocator are phase 3. A struct holding an owned field is owned and move-only all
+//     the same, and 'new Frame(...)' allocates nothing.
+//   - Counting bytes uses a loop: struct closures for lambdas are milestone 3. The source is a Stream, not a socket.
 using System;
+using System.IO;
 using KeenSharp;
 
 namespace Keen.Samples;
 
-public class Frame
+public struct Frame
 {
-    private Lease<byte> _data;          // owned; returns to the pool that served it when the frame drops
-    internal Frame? Next;               // owned: a queue links frames through it
+    private byte[] _data;                   // owned; returns to whichever allocator served it when the frame drops
 
-    public Frame(Lease<byte> data) => _data = move data;   // a by-value owned parameter takes ownership
+    public Frame(byte[] data) => _data = move data;   // a by-value owned parameter takes ownership
 
-    public Span<byte> Data => _data.Span;
+    public Span<byte> Data => _data.AsSpan();
 
-    public int Priority => _data.Span[0];
+    public int Priority => _data[0];
 }
 
-/// <summary>A FIFO that owns every frame moved into it. Dropping it drops them all.</summary>
+/// <summary>A FIFO that owns every frame moved into it. Dropping it drops the frames still in it.</summary>
 public class FrameQueue
 {
-    private Frame? _head;
+    private Frame[] _items;                 // an owned array of owned frames
+    private int _head;
     private int _count;
+
+    public FrameQueue(int capacity) => _items = new Frame[capacity];
 
     public int Count => _count;
 
     public void Enqueue(Frame frame)
     {
-        ref Frame? slot = ref _head;
-        while (slot is not null)
-        {
-            slot = ref slot.Next;
-        }
-
-        slot = move frame;
+        _items[(_head + _count) % _items.Length] = move frame;
         _count++;
     }
 
-    public Frame? Dequeue()
+    public Frame Dequeue()
     {
-        var first = take _head;
-        if (first is null)
-        {
-            return null;
-        }
-
-        _head = take first.Next;
+        var frame = take _items[_head];     // the slot is empty afterwards
+        _head = (_head + 1) % _items.Length;
         _count--;
-        return first;                   // an implicit move: 'first' goes out of scope anyway
+        return frame;                       // an implicit move: 'frame' goes out of scope anyway
     }
 }
 
 public class Router
 {
-    private Pool<byte> _pool;           // declared first, so it drops last: after every frame allocated from it
-    private FrameQueue _urgent;
+    public const int FrameSize = 16;
+
+    using new Pool<byte>(capacity: 8, slotLength: FrameSize);   // class-scoped, unnamed: serves 'new byte[n]' here
+    private FrameQueue _urgent = new(capacity: 8);              // owns frames moved into it
     private int _logged;
 
-    [AllowGC("router setup: the pool and the queue, once per router")]
-    public Router(int capacity, int frameSize)
+    [AllowGC("router setup: the queue (and the pool's bookkeeping), once per router")]
+    public Router()
     {
-        _pool = new Pool<byte>(capacity, frameSize);
-        _urgent = new FrameQueue();
     }
 
     public int Urgent => _urgent.Count;
 
     public int Logged => _logged;
 
-    public int LeasesOut => _pool.InUse;
-
-    public void Pump(ReadOnlySpan<byte> priorities, int threshold)
+    // 'source' is a borrowed Stream: a disposable parameter borrows, so Pump doesn't drop it.
+    public void Pump(Stream source, int threshold)
     {
-        foreach (var priority in priorities)
+        while (true)
         {
-            gc { var frame = new Frame(_pool.New()); }  // owned classes are GC objects until pooled classes land
-            frame.Data[0] = priority;
+            var frame = new Frame(new byte[FrameSize]);     // the bytes come from Router's pool
+            if (source.Read(frame.Data) == 0)
+            {
+                break;                                      // frame dropped here: its buffer goes back
+            }
+
             if (frame.Priority >= threshold)
             {
-                _urgent.Enqueue(move frame);    // fine: the queue owns it now, and the drop below finds 'frame' empty
+                _urgent.Enqueue(move frame);                // fine: the queue owns it now
                 continue;
             }
 
-            _logged++;
-        }                                       // frame dropped here unless moved
+            _logged += CountAtLeast(frame.Data, threshold);
+        }                                                   // frame dropped here unless moved
     }
 
-    public Frame? NextUrgent() => _urgent.Dequeue();
+    /// <summary>Handles the urgent frames; each drops after its turn, returning its buffer.</summary>
+    public int DrainUrgent()
+    {
+        var total = 0;
+        while (_urgent.Count > 0)
+        {
+            var frame = _urgent.Dequeue();
+            total += frame.Priority;
+        }
+
+        return total;
+    }
+
+    private static int CountAtLeast(ReadOnlySpan<byte> data, int threshold)
+    {
+        var count = 0;
+        foreach (var b in data)
+        {
+            if (b >= threshold)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
 }
 
 public static class RouterSample
 {
-    [AllowGC("sample driver: prints")]
+    [AllowGC("sample driver: builds the input and prints")]
     public static void Run()
     {
-        Console.WriteLine("Router/Frame: frames move into the queue; the rest drop at the end of each iteration");
-        var router = new Router(capacity: 8, frameSize: 64);
-        router.Pump([1, 9, 3, 7, 5], threshold: 5);
-        Console.WriteLine($"  urgent: {router.Urgent}, logged: {router.Logged}, leases out: {router.LeasesOut}");
-
+        Console.WriteLine("Router/Frame: frames from the router's pool move into the queue; the rest drop where they are");
+        var input = new byte[Router.FrameSize * 5];
+        byte[] priorities = [1, 9, 3, 7, 5];
+        for (var i = 0; i < priorities.Length; i++)
         {
-            var first = router.NextUrgent();
-            Console.WriteLine($"  first urgent frame: priority {first?.Priority}, leases out: {router.LeasesOut}");
-        }                                       // first dropped here: its buffer goes back to the router's pool
+            input[i * Router.FrameSize] = priorities[i];
+        }
 
-        Console.WriteLine($"  after it drops: urgent: {router.Urgent}, leases out: {router.LeasesOut}");
-    }
+        var source = new MemoryStream(input.AsSpan().ToArray());   // created here, so owned: dropped at the end of Run
+        var router = new Router();
+        router.Pump(source, threshold: 5);
+        Console.WriteLine($"  urgent: {router.Urgent}, logged bytes: {router.Logged}");
+        Console.WriteLine($"  drained urgent priorities: {router.DrainUrgent()}, urgent left: {router.Urgent}");
+    }                                                               // router dropped: its queue, then its pool
 }

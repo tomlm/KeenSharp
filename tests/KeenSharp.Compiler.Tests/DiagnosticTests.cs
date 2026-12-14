@@ -390,6 +390,27 @@ public class DiagnosticTests
             }
             """));
 
+    /// <summary>Pattern #6 (consuming builder): using the builder after a consuming call is PAT002 at the use.</summary>
+    [Fact]
+    public async Task Use_After_A_Consuming_Call_Is_PAT002()
+        => Assert.Equal([$"PAT002 Test.keen:{First + 12}"], await PatinaAsync("""
+            public class Builder
+            {
+                public Res Build(move this) => new Res();
+                public int Count => 1;
+            }
+
+            public static class T
+            {
+                public static int M()
+                {
+                    var b = new Builder();
+                    var r = (move b).Build();
+                    return b.Count + r.Value;
+                }
+            }
+            """));
+
     [Fact]
     public async Task Correct_Code_Is_Quiet()
         => Assert.Empty(await PatinaAsync("""

@@ -324,14 +324,15 @@ internal sealed partial class Lowerer
             }
         }
 
-        // Class allocators: only from an instance member.
+        // Class allocators: only from an instance member's body. A field or property initializer can't use 'this', so
+        // an array created there comes from the default.
         var member = _model.GetEnclosingSymbol(site.SpanStart);
         while (member is IMethodSymbol { MethodKind: MethodKind.LambdaMethod or MethodKind.AnonymousFunction or MethodKind.LocalFunction })
         {
             member = member.ContainingSymbol;
         }
 
-        if (member is null || member.IsStatic || member.ContainingType is not { } type)
+        if (member is null or IFieldSymbol or IPropertySymbol || member.IsStatic || member.ContainingType is not { } type)
         {
             return null;
         }
