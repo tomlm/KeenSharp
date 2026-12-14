@@ -10,24 +10,26 @@ Keen# code looks like ordinary C#, and that is the feature: `new`, `var`, classe
 
 Today the readable version of a C# hot path and the memory-efficient version are two different programs, one clean and allocating, the other full of pools, `try/finally`, guards and hand-written loops. Keen# makes them the same program.
 
+The whole surface is C# plus `move`, `take` and `new(x)`: two keywords, and one allocation form that names its allocator. Nothing is implicit except drops: `new T()` is the GC heap, as in C#, and `new(pool) T()` comes from `pool`. There are no modes, levels or escape hatches: GC allocation is allowed anywhere, exactly as in C#.
+
 The core value is three things the compiler does for you:
 
 1. **Ownership checking.** Every pooled buffer, owned object and resource is returned exactly once, never used after return, and never silently given a second owner.
 2. **Bookkeeping written by the compiler.** Drops, drop flags, `try/finally` and struct closures are generated, not hand-written.
-3. **Scope-routed allocation.** `using new Pool<T>()` and plain `new` put memory where the scope says, so the fast path and the safe path are the same path.
+3. **Explicit allocation, written once.** `new(arena) Node(...)` and `new(pool) byte[n]` take memory from an arena or a pool, and the compiler writes the return, so the fast path and the safe path are the same path.
 
-Under the hood, memory is owned, borrowed and dropped under Rust-style rules, with scopes standing in for lifetime annotations. By default it sits on existing, battle-tested .NET pools; zero-GC with native memory is a supported opt-in mode, not the identity. The output is an ordinary .NET assembly, so any C# project can reference it as a NuGet package and teams adopt it one hot path at a time.
+Under the hood, memory is owned, borrowed and dropped under Rust-style rules, with scopes standing in for lifetime annotations. By default it sits on existing, battle-tested .NET pools; native memory is one line away (`new NativeArena()` instead of `new Arena()`), chosen where the allocator is created, not by a language mode. The output is an ordinary .NET assembly, so any C# project can reference it as a NuGet package and teams adopt it one hot path at a time.
 
 "Garbage" in the tagline means waste of every kind: needless allocations, leaked buffers and the bookkeeping code that guards against them, not only garbage collection.
 
 ### Goals
 
 - **Feels like C#.** C# syntax, parsed by Roslyn, with classes, properties, generics, LINQ-style chains and `using`.
-- **Memory-efficient by default.** Near-zero allocations in steady state, through pooling and scope-routed `new`, verifiable by tooling.
+- **Memory-efficient by default.** Near-zero allocations in steady state, through arenas and pools named at each allocation, measurable in tests and checkable with an optional analyzer.
 - **Compile-time resource safety**: no leaked leases, double returns, use after return or accidental second owners.
 - **No lifetime annotations.** Borrows are scoped and never stored, so `'a` never appears.
-- **Built on proven pools.** `ArrayPool<T>`, `MemoryPool<T>`, `ObjectPool`, CommunityToolkit and Patina.Runtime pools are the default backings; no custom memory manager is required.
-- **Zero-GC when wanted.** Native pools and a strict verifier make GC-free code possible and safe, as an opt-in.
+- **Built on proven pools.** `ArrayPool<T>`, `MemoryPool<T>`, CommunityToolkit and Patina.Runtime pools are the default backings; no custom memory manager is required.
+- **Native memory when wanted.** Native pools and arenas (optional `KeenSharp.Native`) take hot paths off the GC heap entirely, safely, with a one-line change at the allocation site.
 - **Drop-in .NET interop.** Keen# consumes span-based .NET APIs directly and ships libraries C# can call.
 
 ### Non-goals
@@ -37,6 +39,7 @@ Under the hood, memory is owned, borrowed and dropped under Rust-style rules, wi
 - Writing a general-purpose native memory manager in the first version. Native allocators are an optional, later package.
 - A native backend or C ABI in the first version. That comes after the language settles.
 - Matching Rust's full expressiveness (stored references, lifetime-generic types).
+- Data-race freedom (Rust's `Send` / `Sync`) in v1. Owned values can be moved into tasks, but thread safety is not checked.
 
 ## Example: memory-efficient C# vs Keen#
 
@@ -116,24 +119,24 @@ Nothing in C# stops `var copy = frame;`. Two structs then share one rented array
 **Keen#:**
 
 ```csharp
-public class Frame
+public struct Frame
 {
-    Buffer data;                               // owned; returns to whichever allocator served it
-    public Frame(Buffer data) => this.data = data;   // by-value parameter takes ownership
-    public Span<byte> Data => data.Span;
-    public int Priority => data.Span[0];
+    byte[] data;                               // owned; returns to the pool that served it
+    public Frame(byte[] data) => this.data = move data;   // by-value parameter takes ownership
+    public Span<byte> Data => data.AsSpan();
+    public int Priority => data[0];
 }
 
 public class Router
 {
-    using new Pool<Buffer>(capacity: 64, size: 4096);   // class-scoped, unnamed
+    private Pool<byte> _pool = new(capacity: 64, slotLength: 4096);   // owned; drops with the router
     FrameQueue urgent = new();                 // owns frames moved into it
 
     public void Pump(Socket socket, int threshold)
     {
         while (true)
         {
-            var frame = new Frame(new Buffer());   // Buffer comes from Router's pool
+            var frame = new Frame(new(_pool) byte[4096]);   // the bytes come from the router's pool
             socket.Receive(frame.Data);            // I/O is separate from allocation
             if (frame.Priority >= threshold)
             {
@@ -146,7 +149,7 @@ public class Router
 }
 ```
 
-A pooled `Buffer` remembers the allocator that served it, so dropping it returns the slot to Router's pool wherever the frame ends up. Moving the frame into `urgent` is allowed because values from a class-scoped allocator may live in that instance's fields; returning one to a caller outside `Router` is an error.
+A pooled buffer remembers the pool that served it, so dropping it returns the slot to the router's pool wherever the frame ends up. Moving the frame into `urgent` is allowed: a pool's buffer is an owned value and goes wherever ownership goes. The pool is an ordinary owned field, dropped with the router after the queue and the frames still in it.
 
 Gone: the double-return guard, `try/finally`, the manual `frame = default`, the hand-written loop to dodge a closure, and both `Dispose` methods (including draining the queue). Now compile errors: copying `frame` and then using it, passing an owned value without `move`, and returning `frame.Data` out of `Pump`. Patina can catch some of the C# hazards as analyzer warnings; Keen# makes them impossible to compile.
 
@@ -159,7 +162,7 @@ Gone: the double-return guard, `try/finally`, the manual `frame = default`, the 
 | Prevent copying owned values | Analyzer best effort | Move-only types |
 | Pooled, deterministically dropped objects | Hand-written structs and guards | Ordinary `class` syntax |
 | Capturing lambdas | Allocate unless hand-rolled | Struct closures automatically |
-| `new T()` from a scoped allocator | Helper calls (`NewBuffer()`) | Plain `new`, resolved by scope |
+| `new T()` from an allocator | Helper calls (`NewBuffer()`), a hand-written return on every path | `new(pool) T()`, returned by the compiler-written drop |
 
 ## Background and prior art
 
@@ -199,25 +202,24 @@ The IDE shows ownership instead of the syntax: semantic highlighting for owned l
 
 ### Keywords
 
-Three keywords are new. Everything else is C# syntax with a precise ownership meaning.
+Two keywords are new. Everything else is C# syntax with a precise ownership meaning.
 
 | New keyword | Meaning | Example |
 | --- | --- | --- |
 | `move` | Transfer ownership; the source is dead afterwards | `queue.Enqueue(move frame);` |
-| `take` | Move a value out of a field, leaving it empty | `using (take this.pool) { ... }` |
-| `gc { }` | Escape hatch: GC allocation allowed inside | `gc { var client = new HttpClient(); }` |
+| `take` | Move a value out of a field, leaving it empty | `var buf = take _buffer;` |
 
 | C# keyword | In C# | In Keen# |
 | --- | --- | --- |
-| `using` | Dispose at scope end | Own and free at scope end; with an allocator, also routes `new` (block, class field, or bare `using new Pool<T>(...);`) |
-| `new` | GC allocation | Allocation from the nearest allocator; `new(heap) T()` overrides |
+| `using` | Dispose at scope end | The same, and redundant: an owned value drops at scope end anyway |
+| `new` | GC allocation | The same: the GC heap. `new(x) T()` and `new(x) T[n]` allocate from the allocator `x` |
 | `class` | GC reference type | Uniquely owned, move-only, deterministically dropped (optionally pooled) |
 | `struct` | Copied value | Copied if it holds nothing owned, otherwise move-only |
 | `ref` / `in` | By-reference parameters | Exclusive / shared borrows |
 | `scoped`, `ref struct` | Non-escaping references | Same; the basis of the no-lifetimes rule |
 | `unsafe` | Pointer code | Same, following C#'s contract model |
 
-Library types, not keywords: `Gc<T>`, `Shared<T>`, `Pool<T>`, `Arena`, `Lease<T>`, `Utf8String`, `Result<T, E>`. Rejected along the way: a `my` declaration marker (redundant once ownership comes from types) and Beef-style `scope:label` (covered by `using` allocator scopes).
+Library types, not keywords: `Gc<T>`, `Shared<T>`, `Arena`, `Pool<T>`, `InstancePool<T>`, `Lease<T>`, `Result<T, E>`. Rejected along the way: a `my` declaration marker (redundant once ownership comes from types), Beef-style `scope:label` (covered by an arena local and `new(arena)`), a `gc { }` block (it existed only as an escape hatch for an allocation verifier, and allocation checking is now optional tooling, not part of the language), `with (allocator) { }` (covered by `new(x)`, and it clashes with C#'s `with` expressions), scope-routed `using new` (action at a distance: the same `new` meant different things depending on a line you might not see, which also needed a resolution order, named and unnamed allocator rules and class-scoped allocators), and `uses allocator` (a hidden parameter; an explicit allocator parameter says the same thing).
 
 ### Type kinds
 
@@ -260,123 +262,213 @@ Borrows are second-class: they can be passed down the call stack and held by `re
 
 Compiler errors name the move and the fix, for example: "`buf` was moved on line 12. Pass `in buf` to borrow it instead." C# developers will trip on the move rules at least once, so these messages matter more than most.
 
+## Ownership patterns
+
+The classic Rust ownership patterns are Keen#'s conformance suite. `docs/patterns.md` writes each one in Rust, C# + Patina and Keen#. The decisions below close the gaps that comparison exposed.
+
+### Aliasing XOR mutability
+
+While a shared borrow of an owned value is alive, the value cannot be mutated or exclusively borrowed; while an exclusive (`ref`) borrow is alive, no other borrow can exist. This is the rule behind Rust's iterator-invalidation guarantee.
+
+```csharp
+var first = v.AsSpan()[0..1];
+v.Add(4);                     // error: 'v' is borrowed by 'first'
+Use(first);
+
+foreach (var x in v)
+    if (x > 2) v.Add(0);      // error: 'v' is borrowed by this foreach
+```
+
+The rule applies to owned values in Keen# code. Shared classes (below) behave like ordinary C# objects and keep .NET's runtime checks, such as "collection was modified".
+
+### Borrows end at last use
+
+Borrows use non-lexical lifetimes: a borrow ends at its last use, not at the end of the scope. Drops still happen at scope end. Rust's move to this model in 2018 is the main reason its borrow checker stopped rejecting natural code.
+
+```csharp
+var first = v[0];             // borrow, last used on the next line
+v.Add(first);                 // OK
+```
+
+### Disjoint borrows
+
+Distinct fields can be borrowed exclusively at the same time; the same field cannot. Spans are split into non-overlapping exclusive borrows with `SplitAt`.
+
+```csharp
+Fill(ref this.x, ref this.y);       // OK: disjoint fields
+var (left, right) = buf.SplitAt(mid);
+```
+
+### Shared ownership uses the GC
+
+Cyclic and shared structures (trees with parent links, graphs, doubly linked lists, observer lists) do not need `Rc`, `Weak` or `RefCell`. A `shared class` (exact syntax open) opts a type out of single ownership: it behaves exactly like a normal C# class, and the GC handles cycles. Shared mutable state lives in shared classes; owned types are mutated through exclusive borrows.
+
+`Shared<T>` is reserved for reference-counted handles to native-backed values.
+
+### Consuming methods
+
+An instance method borrows `this` by default. A method marked `[Consuming]` (Patina's attribute) takes ownership of its receiver instead: at the call site the receiver is moved, and using it afterwards is an error. This is Rust's `self` and Swift's `consuming`, and it suits terminal operations such as `Build()`, `Complete()` and `Close()`, and typestate transitions.
+
+```csharp
+public class RequestBuilder
+{
+    public RequestBuilder Url(string url) { _url = url; return this; }      // returns this: ownership passes through
+    public RequestBuilder Body(int length) { _body = Lease<byte>.Rent(length); return this; }
+    [Consuming] public Request Build() => new Request(_url, take _body, _headers);
+}
+
+var req = new RequestBuilder().Url(u).Body(10).Build();   // OK: the temporary flows through the chain into Build
+b.Build();
+b.Url(v);                                                 // error: 'b' was consumed by 'Build()'
+```
+
+**Methods that return `this` pass ownership through.** A method whose every return is `return this` (Patina's `[return: This]`; Keen# infers it, so it is written only on abstract and interface methods) returns its receiver with whatever ownership the receiver had. Called on an owned temporary, the result is that owned value, which is how `new RequestBuilder().Url(u).Build()` hands the builder to `Build`. Called on a variable or a borrow, the result is a borrow of the same object, not a second owner, so `b.Url(u);` on its own line is fine and leaves `b` owning the builder.
+
+That is why the fluent methods carry no attribute. Marking them `[Consuming]` would be a trap: `b.Url("x");` as a statement would move `b` into the call and then drop the discarded result, destroying the builder the caller still meant to use.
+
+**Why not `move this`.** An earlier draft declared consuming methods as `Build(move this)`. `move` is an action at a call site: it says "the value leaves here". In a declaration it would describe what the method does to its caller instead, a different meaning for the same keyword. An attribute on the method says it directly, matches Swift's `consuming` modifier, and is the same annotation C# + Patina uses, so a Keen# library and its C# callers read alike.
+
 ## Allocation model
 
-Scope decides where `new` gets its memory: the scope that selects an allocator is the scope that bounds every allocation from it, so the fast path and the safe path are the same path.
+Every allocation says where its memory comes from. `new T(...)` and `new T[n]` mean exactly what they mean in C#: the GC heap (or the stack, when the JIT's escape analysis proves a value never leaves the frame). `new(x) T(...)` and `new(x) T[n]` allocate from the allocator `x`. Nothing routes a plain `new` anywhere else; the only implicit thing is drops.
 
-### Allocation scopes
+### Allocators
+
+An allocator is an ordinary owned value. It is created with `new` like anything else, held in a local or a field, and dropped at the end of its scope like any owned value, which frees its memory. `using var` still compiles but is redundant. An allocator in a field drops with its owner, after the other owned fields (which may hold what came from it).
 
 ```csharp
 public static class AppPools
 {
-    public static Pool<Buffer> Buffers = new(capacity: 256, size: 4096);   // lives for the whole app
+    public static Pool<byte> Bodies = new(capacity: 256, slotLength: 4096);   // lives for the whole app
 }
 
 public class Router
 {
-    using new Pool<Buffer>(capacity: 64, size: 4096);   // class-scoped: owned by each Router
+    private Pool<byte> _pool = new(capacity: 64, slotLength: 4096);   // owned by each Router; drops with it
     Buffer pending;
 
     public void Pump(Socket socket)
     {
-        var a = new Buffer();                  // from Router's pool
+        var frame = new(_pool) byte[4096];                 // from the router's pool
         {
-            using new Arena(16 * 1024);        // block-scoped: freed at the closing brace
-            var h = new Header();              // from the arena
-            var b = new Buffer();              // still Router's pool: a typed match beats a catch-all
+            var arena = new Arena(16 * 1024);              // freed at the closing brace
+            var header = new(arena) Header(frame);         // from the arena
+            var copy = new Header(frame);                  // the GC heap, as in C#
         }
-        var c = new(AppPools.Buffers) Buffer(); // from an allocator this scope does not own
-        pending = move c;                      // fine: AppPools.Buffers outlives the Router
-        var d = new(heap) Buffer();            // explicit override
+        pending = new Buffer(new(AppPools.Bodies) byte[64]);   // fine: AppPools.Bodies outlives the Router
     }
 }
 ```
 
-- **`using new Allocator(...)`** means this scope owns the allocator, routes `new` through it, and frees it at the end. A C# reader's existing meaning ("disposed at scope end") stays accurate.
-- **`new(x) T()`** allocates from an allocator the scope does not own. Allocations from it are bounded by that allocator's lifetime, not the block. It lowers to `x.New()` with the constructor run on the result.
-- `using` on something the scope does not own (a static, a field, an `in` parameter) is an error with a quick fix to `new(x) T()`.
+Users choose between two kinds of allocator:
 
-### Named and unnamed allocators
+| | Arena | Pool |
+| --- | --- | --- |
+| Freed when | All at once: at `Reset()`, or when the arena drops | One object or buffer at a time, when its owner drops it |
+| Ownership | Objects are shared freely inside the arena; no moves, no drops of their own | Each object or buffer is owned and move-checked, like any owned value |
+| Can it leave its scope | No: its objects can't outlive the arena's region (PAT032, PAT035) | Yes: anywhere ownership can go (a queue, another method, another thread) |
+| `.Shared` | No (see below) | `InstancePool<T>.Shared`, thread-safe; buffers of any size from `Lease<T>.Rent(n)` |
+| Classes with real cleanup | Not allowed (an arena runs no drops; KEEN010) | Allowed: the drop runs the cleanup, then returns the object |
+| Good for | Many values that die together: a request, a frame, a parse, a tree | Objects or buffers with independent lifetimes, reused constantly |
 
-An unnamed `using new Allocator(...)` changes where `new` gets its memory for the rest of its scope (the block below it, or the whole class) and is freed when the scope ends. That is the normal form. A name is added only to talk to the allocator itself.
+The user-facing types:
+
+| Type | Kind | Backing | Serves |
+| --- | --- | --- | --- |
+| `Arena` | Arena | Managed | Unmanaged values (`new(arena) int[n]` is a span), and objects of any number of `.ks` classes |
+| `NativeArena` | Arena | Native (`KeenSharp.Native`) | Unmanaged values, and `.ks` classes as structs in native memory |
+| `Pool<T>` | Pool | Managed (`ArrayPool<T>`) | Fixed-length buffers: `new(pool) T[n]` |
+| `NativePool<T>` | Pool | Native | Fixed-length buffers |
+| `InstancePool<T>` | Pool | Managed | Objects of one `.ks` class: `new(pool) C(...)`; `InstancePool<T>.Shared` is the process-wide, thread-safe one |
+| `Lease<T>.Rent(n)` | Pool | Managed (`ArrayPool<T>.Shared`) | A buffer of any length, as an owned lease |
+| `NativeHeap` | Heap | Native | Raw blocks, freed one at a time (`Allocator.New`/`Drop`); no `.ks` classes |
+
+`InstancePool<T>` is named to avoid `Microsoft.Extensions.ObjectPool.ObjectPool<T>`. `new(pool) C(args)` takes a returned object (or a new one) and runs the constructor on it, resetting the fields the constructor doesn't set, as an arena does. `InstancePool<T>.Shared` is designed like `ArrayPool<T>.Shared`: a few objects per thread, then a bounded store behind a lock, so `new(InstancePool<Message>.Shared) Message(...)` works anywhere and an object may be dropped on another thread. A pool keeps a bounded number of returned objects; one returned to a full or dropped pool goes to the GC, so an object outliving its pool is harmless.
+
+**No shared arena.** There is no `Arena.Shared`, by design. An arena that never drops never frees anything: every reset would have to be global, and the escape check needs a region that ends. A process-wide pool works because each of its objects is freed on its own.
+
+**Allocators pass as generic struct parameters.** A method that allocates takes its allocator as a parameter: `ref TArena arena` where `TArena : struct, IArena`, or `IBufferPool<T>`, `IInstancePool<T>` for pools. Every allocator type is a struct, so CoreCLR and NativeAOT compile the method once per allocator type, with no interface dispatch or boxing, and the same `.ks` code runs on a managed or a native arena. The caller chooses:
 
 ```csharp
-public class Renderer
-{
-    using new Pool<Vertex>(capacity: 4096);    // unnamed: just routes new Vertex()
-    using Arena scratch = new(1 << 20);        // named: reset every frame
+static TreeNode BottomUpTree<TArena>(ref TArena arena, int depth) where TArena : struct, IArena
+    => depth > 0
+        ? new(arena) TreeNode(BottomUpTree(ref arena, depth - 1), BottomUpTree(ref arena, depth - 1))
+        : new(arena) TreeNode(null, null);
 
-    void RenderFrame()
-    {
-        var v = new Vertex();                  // from the pool
-        var cmd = new DrawCmd();               // from scratch (catch-all)
-        Submit(move cmd);
-        scratch.Reset();                       // error if anything from scratch is still alive
-    }
-}
+var arena = new Arena();                          // or new NativeArena(): nothing else changes
+var tree = TreeNode.BottomUpTree(ref arena, 10);
 ```
 
-Reasons to name an allocator:
+The result of a method like this belongs to its caller's arena: the compiler marks it `[return: RegionOf(nameof(arena))]`, and Patina checks the caller.
 
-- Reset an arena (`scratch.Reset()`); the checker ensures nothing allocated from it is still alive.
-- Pass it to code that allocates, as a parameter used with `new(alloc) T()`.
-- Pick between two allocators of the same type: `new(large) Buffer()`.
-- Inspect or tune it: `pool.InUse`, `pool.Trim()`.
+**Spans from a pool are returned at the end of the block.** `Span<byte> buf = new(pool) byte[n];` takes a buffer from the pool and keeps a hidden owner for it; the compiler returns the buffer at the end of the block, on every path out of it, exceptions included. The span can't be returned or stored. From an arena, `Span<int> s = new(arena) int[n];` is freed with the arena.
 
-Two allocators serving the same type in one scope:
+**Arena reuse in loops.** An arena declared at the top of a loop body (`var arena = new Arena();`) frees each iteration's objects at the end of the iteration. When the body only allocates from it, calls methods on it and passes it by `ref`, the compiler hoists it out of the loop and resets it at the end of every iteration instead: the same meaning, without creating an arena per pass. A hand-written `arena.Reset()` works too, and the escape check treats it like the end of the region.
 
-| Declarations | Result |
-| --- | --- |
-| Two unnamed | Error at the declaration: the second can never be selected; name one |
-| One unnamed, one named | Error at the declaration, for the same reason |
-| Two named | Plain `new T()` is an error at the use site; write `new(name) T()` or mark one `using default` |
-| Different types (`Pool<Buffer>`, `Pool<Header>`) | No conflict: each serves its own type |
-| Typed pool plus catch-all `Arena` | No conflict: the typed pool wins for its type |
+**Why `ObjectArena` is internal.** The CLR can't place a managed object in an arena's raw bytes (only the GC allocates objects, and it must see their references), so a managed arena serves classes by recycling instances, one list per class beside its byte chunks. `Arena` hides that: one arena serves objects of any number of classes plus unmanaged values, all freed by one `Reset()`, as a mixed object graph like a JSON tree needs.
 
-At class scope, field order never decides which allocator serves `new`. In a block, a later declaration takes over for the code below it, the same way a variable shadows another.
-
-### Resolution order for `new T(...)`
-
-1. An explicit allocator on the expression: `new(x) T()`.
-2. The innermost block-scoped `using` allocator that serves `T`.
-3. A class-scoped `using` allocator.
-4. The assembly default: `[assembly: DefaultAllocator<T>]`.
-5. The built-in default: the ordinary GC heap with deterministic drop, or the stack when escape analysis proves the value never leaves the frame.
-
-At each level a typed allocator (`Pool<Buffer>`) beats a catch-all (`Arena`). The IDE hover on `new` names the allocator that served it.
+The interfaces, all in `KeenSharp.Core`: `IArena` (`New<T>`, `NewArray<T>`, `NewObject<T>`, `Reset`, `Generation`; `Arena`, `NativeArena`), `IBufferPool<T>` (`Rent(n, out token)`, `Return(token)`; `Pool<T>`, `NativePool<T>`) and `IInstancePool<T>` (`NewObject()`; `InstancePool<T>`). The native library keeps `IAllocator` for raw blocks.
 
 ### Lifetime rules
 
-| Served by | Allocation may live until |
+| Allocated from | It may live until |
 | --- | --- |
-| Block `using` allocator | The end of that block |
-| Class `using` allocator | The instance is dropped; returning it to an outside caller is an error |
-| `new(x)` with an allocator owned elsewhere | That allocator is dropped |
-| Heap | Its owner drops it |
+| An arena local | The end of the arena's block, or the arena's next `Reset()` |
+| An arena parameter | The caller's arena region (the caller's block, or its next `Reset()`) |
+| An arena field | The owning instance drops; returning it to an outside caller is an error |
+| A pool | Its owner drops it, wherever it went |
+| The heap | Its owner drops it |
 
-Allocators are dropped in reverse declaration order, after the values allocated from them, so a pool can never be freed while leases are out.
+Locals drop in reverse declaration order, so an allocator declared before what came from it drops after it; a pool disposed with leases out throws in debug builds, and Patina reports a value outliving its pool (PAT025).
 
-### Allocator kinds
+#### Arena objects and their regions
 
-| Kind | Allocate | Free | Best for |
-| --- | --- | --- | --- |
-| Stack (compiler-chosen) | Stack pointer move | At frame exit | Small values that never escape |
-| Heap (default) | Ordinary GC allocation | Drop runs deterministically; the GC reclaims the memory | Independent, long-lived owners |
-| Arena | Pointer bump | All at once, on arena drop | Many values that die together: a request, a frame, a parse |
-| Pool | Pop a free slot | Return slot on drop | One type, reused constantly, independent lifetimes |
+An object allocated from an arena is a scoped value of that arena's region, under the no-lifetimes rule: it is checked against its region, and nothing is written about lifetimes. Arena objects can be shared freely, but they can't leave their arena.
 
-For a pool, `new T(args)` rents a slot and runs the constructor on it; drop runs the destructor and returns the slot. A constant size that cannot fit a slot is a compile error.
+- **Regions.** An object's region is the scope of the arena variable named in `new(arena)`: a local's block, an arena parameter's caller region (which outlives the whole call), or for an arena field, the lifetime of the instance. Regions nest lexically, so an inner region ends before an outer one. A `Reset()` ends the region early for everything allocated before it.
+- **Sharing.** An arena never runs drops (KEEN010 keeps classes with real cleanup out of arenas), so aliasing can't double-free or leak. Inside its region an arena object can be copied, aliased and linked from several places; `move` is allowed but not required, and a use after `move` isn't an error for it. Its only rule is that it can't outlive its region.
+- **Allowed:** using it anywhere inside its region; storing it in a field of an object from the same region or an inner one (inner may point to outer, never outer to inner); passing it to a parameter that doesn't escape; returning it from a method that allocated it from an arena parameter (the result belongs to the caller's arena), or returning an object derived from a parameter (its region is that argument's); capturing it in a lambda passed to a non-escaping delegate parameter (`Parallel.For`, `Parallel.ForEach`, `Parallel.Invoke`, or a lambda invoked locally); and, in an async method, awaiting inside the arena's own block.
+- **Errors**, each naming the arena by its line: storing it in a static, in a field of a GC heap or owned object that may outlive the region, or in an object from an outer region; returning it past its region; passing it to a parameter that may keep it; capturing it in a lambda that may escape (`Task.Run`, `Task.Factory.StartNew`, `new Thread`, an event, a delegate stored in a field, an unannotated delegate parameter); using it after its arena's `Reset()` (PAT035); and, in an async method, using an arena object that came from a parameter after an `await`, since the caller may reset its arena while the method is suspended.
+
+```csharp
+void Build(int depth)
+{
+    var arena = new Arena();                                                 // line 3
+    var tree = TreeNode.BottomUpTree(ref arena, depth);
+    Parallel.For(0, 4, i => Check(tree));                                    // OK: Parallel.For returns after its body does
+    Task.Run(() => Check(tree));                                             // error: 'tree' belongs to the arena 'arena' declared on line 3 and can't be captured by a task that outlives it
+    Task.Run(() => { var own = new Arena(); Check(TreeNode.BottomUpTree(ref own, depth)); });   // OK: the task has its own arena
+    s_cache = new TreeNode(null, null);                                      // OK: a heap object
+    arena.Reset();
+    Check(tree);                                                             // error: 'tree' is used after 'arena.Reset()' freed it
+}
+```
+
+**Parameters are inferred.** A class-typed parameter doesn't escape when the method never stores it, captures it in an escaping lambda, or keeps it some other way; returning it is allowed and ties the result to the argument's region. The compiler infers this for every method and emits Patina's `[Borrowed]` on parameters that don't escape, and `[StoredIn]` on those kept only in the receiver, in another argument's object, or in an object from an arena parameter (`[StoredIn(nameof(arena))]`), so C# callers and Patina see the same contract. BCL methods come from annotation packs, which mark `Parallel.For`, `Parallel.ForEach` and `Parallel.Invoke` delegate parameters as borrowed. An unannotated external parameter is assumed to escape: passing an arena object to it is an error whose fix is to copy it to the heap with a plain `new`, or to give the task its own arena.
+
+**The check lives in Patina.** Patina's `[ArenaObject]` marks a type whose values live in a region, `[return: RegionOf]` ties a result to the region of its receiver or an argument (an arena's `NewObject<T>()`, a method that allocates from an arena parameter), and `[StoredIn]` says where a parameter may be kept. With those in the lowered C#, Patina checks every rule above (PAT032; PAT033 for the `await` case; PAT035 for use after `Reset()`); the compiler only infers and writes them.
+
+**A debug-only safety net.** Each arena reset or disposal starts a new generation. In Debug builds each arena object records the generation it was created in (a field for the managed `Arena`, a word after the struct for `NativeArena`), and every member access through a reference to one checks it, throwing `StaleArenaObjectException` on a stale access. Release builds have no check and no extra field; `<KeenSharpArenaChecks>false</KeenSharpArenaChecks>` turns it off in Debug too. It catches what the static rule can't see, until the memory is handed out again.
+
+**Pool objects aren't region-bound.** An object from an `InstancePool<T>` is an ordinary owned value: it follows the ownership and move rules, and its drop returns it to its pool.
+
+**Rejected:**
+
+- *Reference counting* arena objects (a count per object, or per arena, that must reach zero when the arena ends): it costs a count update on every copy, which is most of what arena code does, and it only fails when the arena ends, at run time, which is too late to say where the reference escaped.
+- *Silent boxing* (copying an object to the heap when it would escape): it changes object identity behind the programmer's back, so two references that looked equal stop being the same object. Copying stays explicit: a plain `new`.
+
+**Planned: structured concurrency.** Tasks started in a block and awaited or waited on in the same block (`Task.WaitAll`, `await Task.WhenAll`) could end their lambdas' borrows when the wait completes, so a `Task.Run` lambda could use the block's arena objects like a `Parallel.For` body. That needs Patina to recognize the wait; until then such lambdas count as escaping.
 
 ### Pool backings: managed by default, native optional
 
-The ownership rules, scope routing and compiler-written drops are the same for every backing; only where the memory lives changes. Swapping backings is a one-line change to the `using` declaration.
+The ownership rules and compiler-written drops are the same for every backing; only where the memory lives changes. Swapping backings is a one-line change where the allocator is created.
 
 ```csharp
-using new Pool<Buffer>(capacity: 64, size: 4096);            // default: managed (ArrayPool-backed)
-using new NativePool<Buffer>(capacity: 64, size: 4096);      // opt-in: KeenSharp.Native, zero GC
+var pool = new Pool<byte>(capacity: 64, slotLength: 4096);         // default: managed (ArrayPool-backed)
+var pool = new NativePool<byte>(capacity: 64, slotLength: 4096);   // opt-in: KeenSharp.Native, zero GC
 ```
 
-**Managed backings are the default**, built on existing, battle-tested .NET pools: `ArrayPool<T>`, `MemoryPool<T>`, `Microsoft.Extensions.ObjectPool`, CommunityToolkit's `MemoryOwner<T>` and `SpanOwner<T>`, and Patina.Runtime's pooled buffers. Teams already using these get compile-time safety for their existing patterns immediately. v1 contains no custom native memory management.
+**Managed backings are the default**, built on existing, battle-tested .NET pools: `ArrayPool<T>`, `MemoryPool<T>`, CommunityToolkit's `MemoryOwner<T>` and `SpanOwner<T>`, and Patina.Runtime's pooled buffers. Teams already using these get compile-time safety for their existing patterns immediately. v1 contains no custom native memory management.
 
 **Native backings are an optional package** (for example `KeenSharp.Native`), built on .NET's `NativeMemory` (`Alloc`, `AlignedAlloc`, `Realloc`, `Free`), possibly with a mimalloc binding. .NET has no allocator abstraction, arenas or pools over native memory; this package adds them. Keen# makes native memory safe to use, because the checker prevents misuse, but nothing in the language depends on it. Native buffers reach `Memory<T>`-based APIs through a custom `MemoryManager<T>`.
 
@@ -391,82 +483,60 @@ using new NativePool<Buffer>(capacity: 64, size: 4096);      // opt-in: KeenShar
 | `byte[]` and `Memory<T>` APIs | Work directly | Need a `MemoryManager<T>` wrapper |
 | Diagnostics | Visible to .NET memory tools | Needs native profilers |
 | Leak, use after return, double return | Prevented by the checker | Prevented by the checker |
-| Strict `NoGC` verifier | Fails | Passes |
 
-For most workloads the throughput difference is small; the choice is about interop and guarantees, not raw speed.
+For many workloads the throughput difference is small, and the choice is about interop. For allocation-heavy code it is not: in binary-trees, native arenas were about 16–25% faster than the managed backing and used far less peak memory (17 MB against 52 MB at depth 16). That gain comes from choosing the backing, not from a language mode (see "Allocation checking").
 
 ## Lowering to IL
 
-Keen# does not fork Roslyn. It follows Razor's design: translate `.keen` source into C#, let stock Roslyn bind and emit, and map everything back to the original source with `#line` directives.
+Keen# does not fork Roslyn. It follows Razor's design: translate `.ks` source into C#, let stock Roslyn bind and emit, and map everything back to the original source with `#line` directives.
 
 ### Compiler pipeline
 
 1. **Desugar** the new forms into marker C# with a token-level pass over Roslyn's lexer:
    - `Enqueue(move frame)` → `Enqueue(__Move(frame))`
-   - `using new Pool<Buffer>();` → `using var __a0 = __Alloc(new Pool<Buffer>());`
-   - `gc { ... }` → a block marked for the verifier
+   - `new(pool) byte[n]` → `__KeenMarkers.NewIn(pool, new byte[n])`, `new(arena) Node(a)` → `__KeenMarkers.NewObjectIn(arena, new Node(a))`
 2. **Bind** with stock Roslyn, which yields a full semantic model.
-3. **Check ownership** with Patina's analysis, which already runs on the Roslyn semantic model; the markers tell it what `move`, `take` and allocator scopes mean, and its rules become errors.
-4. **Lower** with a `CSharpSyntaxRewriter`: owned classes to ordinary classes with compiler-inserted drops, `new` to the resolved allocator, drops to `try/finally` with drop flags, lambdas to struct closures; markers removed.
-5. **Emit** with stock Roslyn: IL, PDBs and optimizations, with `#line` mapping so breakpoints, stack traces and errors point at the `.keen` source.
-6. **Verify** the finished assembly against its declared level (`PooledGC` or `NoGC`, below) using System.Reflection.Metadata or Cecil.
+3. **Check ownership** with Patina's analysis, which already runs on the Roslyn semantic model; the markers tell it what `move`, `take` and `new(x)` mean, and its rules become errors.
+4. **Lower** with a `CSharpSyntaxRewriter`: owned classes to ordinary classes with compiler-inserted drops, `new(x)` to a call on the allocator `x`, drops to `try/finally` with drop flags, lambdas to struct closures; markers removed.
+5. **Emit** with stock Roslyn: IL, PDBs and optimizations, with `#line` mapping so breakpoints, stack traces and errors point at the `.ks` source.
+
+Allocation checking is not a compiler step; the optional analyzer below runs only when a project opts in.
 
 The output is the IL that careful hand-written pooled C# would produce, so NativeAOT, trimming, profilers and decompilers work unchanged.
 
 ### Build and IDE integration
 
-- A `KeenSharp.Sdk` MSBuild SDK (or a NuGet package hooking in before `CoreCompile`) compiles `.keen` to generated C# and passes it to `Csc`. `.cs` and `.keen` files can share a project.
-- IDE support uses a language server that keeps a projected C# document behind each `.keen` file and maps completion, hover and diagnostics back, as Razor does. The first version ships command-line builds with good diagnostics.
+- A `KeenSharp.Sdk` MSBuild SDK (or a NuGet package hooking in before `CoreCompile`) compiles `.ks` to generated C# and passes it to `Csc`. `.cs` and `.ks` files can share a project.
+- IDE support uses a language server that keeps a projected C# document behind each `.ks` file and maps completion, hover and diagnostics back, as Razor does. The first version ships command-line builds with good diagnostics.
 - A Roslyn fork (parser and binder only, never the emitter) is a fallback if the marker approach limits diagnostics.
 
 ### How constructs lower
 
 | Keen# construct | Lowers to | Why it is efficient |
 | --- | --- | --- |
-| Owned `class` | An ordinary class with compiler-enforced single ownership and deterministic drop; rented from an `ObjectPool` when a pool is in scope | Reused instead of churned; resources released at a known point |
-| Owned `class` with a native allocator in scope | Struct handle over native memory (like `Box<T>`) | Never emits `newobj` on a reference type |
+| Owned `class` | An ordinary class with compiler-enforced single ownership and deterministic drop; `new(pool) C()` takes a recycled instance from an `InstancePool<C>` and the drop returns it | Reused instead of churned; resources released at a known point |
+| Owned `class` from an arena | `new(arena) C()` takes a recycled instance from the arena and runs the constructor on it; no drop | Reused with no per-object bookkeeping; freed all at once |
+| Owned `class` from a `NativeArena` | Struct handle over native memory (like `Box<T>`) | Never emits `newobj` on a reference type |
+| Span from a pool | `scoped Span<T> s = pool.Rent(n, out var token)`, with `pool.Return(token)` in a `finally` | Returned on every path, with no owner object |
+| Arena declared in a loop body | One arena before the loop, `Reset()` at the end of each iteration | No arena setup per pass |
 | Interfaces and generics | Generics constrained to interfaces, over structs | CoreCLR specializes code per struct type argument: no boxing, no virtual calls |
 | Dynamic dispatch | Hand-built vtables with C# function pointers (`delegate*`) | No delegate objects |
 | Lambdas | Struct closures passed as constrained generics (`TFunc : IFunc<T>`) | No closure or delegate allocation |
 | Drop | Compiler-inserted `Dispose` calls at scope exit, including on exceptions | Deterministic, no finalizer |
 | Borrows | `in`, `ref`, `scoped`, `Span<T>`, `ReadOnlySpan<T>` | Native CLR concepts, enforced by the runtime type system |
-| Strings | Owned UTF-8 string type, borrowed as `ReadOnlySpan<byte>` | `System.String` only at the boundary |
+| Strings | `System.String`; an `in string` parameter lowers to `ReadOnlySpan<char>` plus an interpolated-string-handler overload | Interpolated arguments to `in string` never create a `string` |
 | Errors | `Result<T, E>`; exceptions reserved for panics | Exception objects allocate |
 
-## Allocation verification levels
+## Allocation checking (optional tooling)
 
-Memory efficiency is checked, not claimed. An assembly declares the level it promises, and the verifier enforces it at build time.
+The language doesn't prove code allocation-free, and it has no levels, attributes or escape hatches for it. GC allocations are allowed anywhere, as in C#. What makes Keen# code memory-efficient is ownership plus explicit allocators: `new(x)` reuses memory from an arena or a pool, and the compiler writes the drops that give it back. Proving that a given method never touches the GC heap is a separate concern, served by tooling.
 
-| Level | Attribute | Allowed | Guarantee |
-| --- | --- | --- | --- |
-| Pooled (default target) | `[assembly: PooledGC]` (name can change) | Managed pools and GC-backed owned objects | No new GC allocations in steady state, outside `[AllowGC]` / `gc { }` |
-| Zero-GC (opt-in) | `[assembly: NoGC]` | Native backings only | No GC allocations at all outside `[AllowGC]` / `gc { }`; no GC pauses caused by this code |
+- **`KeenSharp.Analyzers.Allocations`** (optional package, working name) warns about GC-heap allocations in the members and types you mark: `newobj` on a reference type, boxing, `newarr`, closures and delegates it couldn't lower to structs, `foreach` over an interface enumerator, `async` state machines, event subscriptions, and calls to known-allocating BCL members. Allocation through an allocator (`new(x)` from a pool or an arena, managed or native) isn't reported, and neither is `throw new X(...)`: an exception allocates only on a failure path, and flagging every argument check would bury real findings in noise. It is the same kind of tool as Rider's Heap Allocation Viewer or ClrHeapAllocationAnalyzer: it works on hand-written C# as well as Keen#, and it is never needed to compile.
+- **Runtime check in tests and benchmarks:** `GC.GetAllocatedBytesForCurrentThread()` stays flat across a call after warm-up. A test helper asserts it, and BenchmarkDotNet's memory diagnoser shows it.
 
-The process always keeps its GC; even at the `NoGC` level, Keen# code simply never feeds it.
+Getting off the GC heap is a choice of backing, not a mode. `new Arena()` creates an arena of managed memory that is reused; `new NativeArena()` (from the optional `KeenSharp.Native`) creates one of native memory, and nothing it hands out is ever seen by the GC. In binary-trees, the native backing was about 16–25% faster than the managed one and much smaller at its peak (17 MB against 52 MB at depth 16). The program is the same apart from that one line, and nothing has to be proven to get the speed. The process always keeps its GC; native-backed code simply doesn't feed it.
 
-### How it is enforced
-
-- **IL verifier** in the compiler checks allocation sites against the declared level: `newobj` on reference types, `box`, `newarr` and calls to known-allocating BCL members. At the `PooledGC` level, allocations through recognized pools are allowed.
-- **Explicit escape hatch**: a `gc { }` block (or `[AllowGC]` in C#) permits allocation where it is unavoidable, such as calling an object-returning .NET API. It is visible in review and counted by tooling.
-- **Runtime check in tests**: `GC.GetAllocatedBytesForCurrentThread()` stays flat across Keen# calls after warm-up. A test helper asserts it.
-
-### Where the GC can reappear
-
-| Source | Mitigation |
-| --- | --- |
-| `System.String` | Owned UTF-8 strings; convert only at the boundary |
-| Exceptions | `Result<T, E>`; exceptions only for panics |
-| `async` state machines that suspend | Pooled `IValueTaskSource`; otherwise inside `gc { }` |
-| .NET APIs returning objects | Wrap in `gc { }` or prefer span-based overloads |
-
-### NoGC package convention
-
-A library that targets the strict zero-GC level carries a marker the verifier enforces, so the label is a guarantee rather than a claim. The name follows D's `@nogc`, which makes the same promise. Libraries at the `PooledGC` level carry that attribute instead and need no package suffix.
-
-- **Assembly attribute** `[assembly: NoGC]`, checked at build time by the IL verifier. A `NoGC` assembly may contain no GC allocations outside `[AllowGC]` members.
-- **Package suffix** `.NoGC` (for example `Iciclecreek.Json.NoGC`) and NuGet tag `nogc`, so the ecosystem is searchable.
-- **NoNet** is the informal name for the ecosystem ("C#, without a net"), not the technical marker. It is avoided as a suffix because it can be misread as "no .NET".
-- The marker applies to Keen# assemblies and to hand-written C# that passes Patina strict mode (`PatinaStrict`) plus the verifier. In C#, `[AllowGC]` on a member or type stands in for a `gc { }` block.
+A library that is allocation-free can say so in its README and keep the analyzer on in its own build. That is a property of the library and its tests, not a language concept or a package-naming rule.
 
 ## .NET interop and boundary rules
 
@@ -483,15 +553,15 @@ Keen# can lend its memory to any .NET API whose signature guarantees it will not
 
 ### Annotation packs
 
-Unannotated APIs default to "may retain". Annotation packs mark non-retaining BCL parameters with Patina's `[Borrowed]`, so calls such as `List<T>.Contains` or `string.Join` need no ceremony. This follows the nullable reference types rollout: the ecosystem gets annotated, not rewritten.
+Unannotated APIs default to "may retain". Annotation packs mark non-retaining BCL parameters with Patina's `[Borrowed]`, so calls such as `List<T>.Contains` or `string.Join` need no ceremony. Patina's built-in pack already marks the delegate parameters of `Parallel.For`, `Parallel.ForEach` and `Parallel.Invoke`, so their lambdas can use arena objects. This follows the nullable reference types rollout: the ecosystem gets annotated, not rewritten.
 
 ### Holding GC objects: `Gc<T>`
 
 Owned objects on the managed backing are ordinary GC objects, so they can hold GC references directly. Native-backed owned objects are different: the GC cannot see into native memory, so a GC reference stored inside one must be held through `Gc<T>`, an owned root handle. Ownership governs the root's lifetime; the GC still governs the object's memory. `Gc<T>` is also useful on its own, because it gives any `IDisposable` deterministic, compiler-enforced disposal.
 
 ```csharp
-gc { var fs = File.OpenRead(path); }   // returns Gc<FileStream>: owned; allocation is explicit
-Parse(in fs);                           // borrow like any owned value
+var fs = new Gc<FileStream>(File.OpenRead(path));   // owned root handle
+Parse(in fs);                                        // borrow like any owned value
 // scope ends: fs.Dispose() runs, then the root is released
 ```
 
@@ -504,9 +574,22 @@ Parse(in fs);                           // borrow like any owned value
 
 - A Keen# assembly is a normal NuGet package. C# callers see ordinary types.
 - Owned types surface as `IDisposable`, with a finalizer fallback in the style of `SafeHandle` so a leaked handle is eventually freed, not corrupted.
-- Patina's `[Owned]` and `[Borrowed]` attributes are emitted into metadata, so C# consumers running Patina get the same checks at the call site.
+- Patina's `[Owned]`, `[Borrowed]`, `[Consuming]` and `[return: This]` attributes are emitted into metadata, so C# consumers running Patina get the same checks at the call site: a consumed receiver can't be used again, and a fluent chain on an owned value keeps its single owner.
 - APIs prefer callbacks for borrows (`lib.WithBuffer(span => ...)`) over returning borrowed references.
 - Debug builds include a leak tracker that reports undisposed owned handles.
+
+### How .NET types fit the ownership model
+
+Keen# has almost no special support for the BCL. Ordinary .NET code keeps its C# meaning, GC allocations included. A few existing .NET concepts already mean ownership or borrowing, and Keen# reads them that way:
+
+- **`IDisposable` is drop.** An owned value whose type implements `IDisposable` has `Dispose()` called when it drops, so streams, sockets and other BCL resources take part in ownership with no wrapper. `using var` still compiles but is redundant, and the compiler can say so.
+- **`Span<T>`, `ReadOnlySpan<T>`, `in` and `ref` are borrows**, under the same rules as everywhere else: they can't be stored past the call. C# already enforces most of this through `ref struct`.
+- **Arrays are like any other `new`.** `new T[n]` is a GC array, as in C#; `new(pool) T[n]` takes a buffer from a pool, owned and returned when its owner drops it, and `Span<T> s = new(x) T[n]` borrows one for the block.
+- **BCL calls are checked through annotations.** The move checker needs to know which methods keep an argument (`list.Add(item)` is a move) and which only read it (a borrow). That comes from annotation packs (see "Annotation packs"), not from special cases in the compiler.
+
+Lambdas lower to struct closures (see "How constructs lower"). Exceptions stay ordinary C#: `throw new X(...)` allocates only on a failure path, and `Result<T, E>` is available for hot error paths.
+
+After v1: mapping `IMemoryOwner<T>` and `Memory<T>` onto owned buffers in both directions, so ArrayPool- and MemoryPool-based libraries interoperate without adapters.
 
 ## Relationship to Patina and the C# unsafe model
 
@@ -515,8 +598,9 @@ Patina is Keen#'s analysis engine and its on-ramp: the same ownership rules run 
 |  | Patina (C#) | Keen# |
 | --- | --- | --- |
 | Ownership rules | Roslyn analyzer warnings | Compiler errors |
-| Annotations | `[Owned]`, `[Owns]`, `[Borrowed]` attributes | Keywords (`move`, `take`, `in`, `ref`), attributes emitted to metadata |
-| Memory | GC plus pooled buffers (Patina.Runtime, CommunityToolkit.HighPerformance) | The same managed pools by default, with compiler-written drops; native pools and zero-GC as an opt-in |
+| Annotations | `[Owned]`, `[Owns]`, `[Borrowed]`, `[Consuming]`, `[return: This]` attributes | Keywords (`move`, `take`, `in`, `ref`), `[Consuming]` on consuming methods, `[return: This]` inferred; attributes emitted to metadata |
+| Arena regions | `[ArenaObject]`, `[return: RegionOf]`, `[StoredIn]`, `[Borrowed]`; PAT032 (an arena object leaves its region), PAT033 (a borrowed one used after `await`), PAT035 (one used after its arena's `Reset()`) | Arena classes, results from arena parameters, and `[Borrowed]`/`[StoredIn]` inferred and emitted; the same rules as errors, plus a Debug-only generation check |
+| Memory | GC plus pooled buffers (Patina.Runtime, CommunityToolkit.HighPerformance) | The same managed pools by default, with compiler-written drops; native pools and arenas as an opt-in backing |
 | Adoption | Any existing C# project | New assemblies or hot paths |
 
 The migration path is: turn on Patina in C#, learn the rules as warnings, then move hot paths into a Keen# assembly where they become errors. Rust offers no gradual path like this.
@@ -543,17 +627,59 @@ Borrowing chains are `ref struct` values, so their lambdas can capture locals by
 | Operators | Status |
 | --- | --- |
 | `Where`, `Select`, `Take`, `Skip`, `Zip`, `SelectMany` | Lazy adapters, no allocation |
-| `OrderBy`, `GroupBy`, `Distinct`, `ToDictionary`, `ToList` | Allocate from the scope's allocator, return owned results |
+| `OrderBy`, `GroupBy`, `Distinct`, `ToDictionary`, `ToList` | Allocate from an allocator passed in (or the heap), return owned results |
 | Query syntax (`from ... select`) | Sugar over the same methods |
 | `yield` iterators | Lowered to scoped state-machine structs |
 | `Select` returning references | Allowed only in scoped chains |
 | `IQueryable` and expression trees | Out of scope; replaced later by compile-time generators |
 
+### Strings: `in string` is a borrow
+
+Strings are plain C# strings. `var s = $"..."` is a `System.String`, exactly as in C#. Keen# adds one thing, and it uses a rule the language already has: an `in` parameter is a borrow, so a method that takes `in string` promises not to keep the text. That promise makes a temporary buffer safe, and it is where most string garbage comes from: log messages, `ToString()` for comparing or writing, and interpolation passed to a method and thrown away.
+
+```csharp
+void Log(in string text)                // the callee only reads the text
+{
+    if (text.StartsWith("ERR")) errors++;
+    Out.Write(text);
+}
+
+Log("starting");                        // a literal: no allocation
+Log(name);                              // an existing string: no allocation
+Log($"depth {depth} check {check}");    // formatted into a borrowed buffer: no string is created
+```
+
+Keen# lowers `in string` to two overloads, both ordinary C#:
+
+```csharp
+void Log(ReadOnlySpan<char> text) { ... }                   // the real body
+
+void Log([InterpolatedStringHandlerArgument] ref BorrowedTextHandler h)
+{
+    try { Log(h.Text); } finally { h.Dispose(); }            // written by the compiler as a drop
+}
+```
+
+- A literal or an existing `string` converts to `ReadOnlySpan<char>` for free.
+- An interpolated argument uses C# 10's interpolated string handlers. `BorrowedTextHandler` is a `ref struct` that formats each part through `ISpanFormattable` into an inline stack buffer (a C# 12 `[InlineArray]`, around 256 chars), falls back to `ArrayPool<char>` for long text, lends the result to the call and gives the buffer back afterwards. No `string` exists at any point.
+- C# callers of a Keen# library see the same two overloads, so they get allocation-free interpolation too.
+- By-value `string` parameters are unchanged C#. Only `in string` opts in, so existing code keeps its meaning.
+
+Inside the method, `text` is a `ReadOnlySpan<char>`:
+
+- `Length`, `text[i]`, slicing, `foreach`, and the `MemoryExtensions` API (`IndexOf`, `StartsWith`, `Trim`, `SequenceEqual`, comparisons) work unchanged, as do span-taking BCL APIs such as `int.Parse` and .NET 9's span-based dictionary lookups.
+- An API that needs a real `string` takes `text.ToString()`, which makes the allocation visible.
+- Borrow rules apply: `text` can't be stored, captured by a lambda or used across an `await`. The error says so in C# terms: "`text` is borrowed; call `.ToString()` to keep a copy."
+
+Output APIs in the core library (`Out`, `Log`) are ordinary methods with `in string` parameters, so printing and logging allocate nothing with no special handler types. The handler is also a scoped, exclusive borrow of its buffer, so the aliasing rules catch re-entrant writes into the same buffer, which hand-written C# handlers with a shared `[ThreadStatic]` buffer silently get wrong.
+
+An owned string type (`KString`) was considered and dropped. Almost every string use is either a borrow (handled above) or needs a real `System.String` for a BCL API. Text that an owned object keeps can be an owned `char` buffer (`Lease<char>`) exposing `AsSpan()`. An owned string type can be added later if real code keeps reaching for one.
+
 ### Core library, first version
 
 - Owned collections: `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, ring buffer.
-- Owned UTF-8 `String` and a `StringBuilder`, with formatting into spans.
-- `Buffer` and pooled allocators (arena, bump, pool), selectable per scope.
+- `in string` borrows with the `BorrowedTextHandler`, and `Out` and `Log` built on them.
+- Arenas and pools (`Arena`, `Pool<T>`, `InstancePool<T>`, `Lease<T>`), passed explicitly and named at each `new(x)`.
 - Span-based I/O wrappers and a JSON reader and writer over `Utf8JsonReader` and `Utf8JsonWriter`.
 
 ## Milestones
@@ -564,16 +690,16 @@ v1 risk is compiler work, not allocator work: every milestone through the core l
    - Patina strict mode turns ownership warnings into errors, including: values from an allocator cannot outlive it, pool leases must be returned or moved.
    - Explicit allocators over managed pools (`ArrayPool<T>`, Patina.Runtime): `using var pool = new Pool<Buffer>(...); var buf = pool.New();`. Add a bump arena to Patina.Runtime if it lacks one.
    - Optional generator: `[Allocator<Pool<Buffer>>(Capacity = 64, Size = 4096)]` on a partial class emits the pool field, helpers and correctly ordered Dispose.
-   - An IL check at the `PooledGC` level flags allocations outside recognized pools.
+   - An IL allocation check flags allocations outside recognized pools. (Done; it has since moved out of the language into the optional `KeenSharp.Analyzers.Allocations`.)
    - One real workload (the XTerm.NET cell buffer or a tokenizer) is rewritten under these rules.
    - Exit: a benchmark shows flat steady-state allocation counts and equal or better throughput, and a list of the friction that only a compiler fixes (moves vs `using`, struct copies, guard boilerplate, helper calls).
 2. **Desugaring front end and lowering.**
-   - Token-level desugaring of `move`, `take`, `gc` and bare `using new`.
-   - Owned `class` lowering, drop flags, `new` resolution by scope.
-   - Exit: the spike workload compiles from `.keen` source with no hand-written `Dispose` calls.
+   - Token-level desugaring of `move`, `take` and `new(x)`.
+   - Owned `class` lowering, drop flags, allocation from explicit allocators (arenas, pools) and their compiler-written returns. (Built first with scope routing, `using new` and `uses allocator`; replaced by explicit allocators, see "Allocators".)
+   - Exit: the spike workload compiles from `.ks` source with no hand-written `Dispose` calls.
 3. **Core library.**
-   - Owned collections, UTF-8 strings, struct closures and LINQ-style iterators over managed pools and Patina.Runtime allocators.
-   - Exit: a JSON parse-and-transform sample runs with zero steady-state allocations.
+   - Owned collections, `in string` borrows, struct closures and LINQ-style iterators over managed pools and Patina.Runtime allocators.
+   - Exit: a JSON parse-and-transform sample runs with zero steady-state allocations (the document's node classes from one arena, reset per document).
 4. **Interop.**
    - BCL annotation pack, `[Owned]`/`[Borrowed]` metadata emission, `IDisposable` surfaces for C# callers, `Gc<T>`.
    - Exit: a Keen# library ships to NuGet and is used from a C# app with Patina enabled.
@@ -581,20 +707,23 @@ v1 risk is compiler work, not allocator work: every milestone through the core l
    - `KeenSharp.Sdk`, `keensharp` CLI, language server with projected C# documents, NativeAOT publish.
    - Exit: the JSON sample publishes as a small native binary with fast startup.
 6. **Native allocators (optional).**
-   - `KeenSharp.Native`: native pools and arenas over `NativeMemory`, possibly a mimalloc binding, and the strict `NoGC` verifier level.
-   - Exit: the JSON sample passes `NoGC` with only a one-line backing change.
+   - `KeenSharp.Native`: native pools and arenas over `NativeMemory`, possibly a mimalloc binding.
+   - Exit: the JSON sample moves to native backing with a one-line change per allocator and makes no GC allocations in steady state (measured in tests; clean under the optional analyzer).
 7. **Later.** Native backend with a C ABI, `async` without allocation, compile-time query generators.
 
 ## Open questions
 
 - [ ] Is the no-stored-borrows rule too strict for real code, or is an opt-in lifetime form needed later?
 - [ ] How do inheritance and virtual destructors interact with moves and drops?
-- [ ] What is the right story for `async`: pooled value tasks, `gc { }` blocks, or structured concurrency only?
+- [x] What is the right story for `async`? Resolved: `async` compiles as in C#, and owned values can be moved into and across `await`s. A state machine that suspends allocates on the GC heap, which is allowed; hot paths return `ValueTask` and use .NET's `PoolingAsyncValueTaskMethodBuilder`. Structured concurrency stays a possible later addition.
 - [ ] Is `move` required at every by-value call site, or only a warning when omitted?
-- [ ] When a non-constant size cannot fit a pool slot: fall back to the heap with a diagnostic, or fail?
-- [ ] Should a method be able to opt in to its caller's allocator (`uses allocator`), or is passing allocators explicitly enough?
+- [ ] When a non-constant size cannot fit a pool slot: fall back to the heap with a diagnostic, or fail? Today the explicit pattern covers it: rent the buffer with `Lease<T>.Rent(n)` (from `ArrayPool<T>.Shared`, exact length) and assign it to an owned field, which returns the old one. A possible later addition is a general variable-size pool over `ArrayPool<T>`, so `new(pool) T[n]` could take any length; not planned for now.
+- [x] Should a method be able to opt in to its caller's allocator (`uses allocator`), or is passing allocators explicitly enough? Resolved: explicit allocator parameters. `uses allocator` was built and then rejected: it was a hidden parameter, and an explicit generic one (`ref TArena arena` where `TArena : struct, IArena`) says the same thing, is specialized the same way, and shows at every call where memory comes from. The result belongs to the caller's arena (`[return: RegionOf(nameof(arena))]`), so Patina checks it like any arena object (see "Arena objects and their regions").
 - [ ] How much of the BCL needs annotating before Keen# feels usable?
 - [ ] How do Keen# assemblies interact with C#'s new `unsafe` model property?
+- [ ] Syntax for opting a type out of single ownership: `shared class`, an attribute, or "classes are shared unless marked owned"?
+- [ ] Propagation syntax for `Result<T, E>` (Rust's `?`).
+- [ ] Should a later version check thread safety, in the style of `Send` / `Sync`?
 
 ## Naming
 
@@ -605,10 +734,8 @@ v1 risk is compiler work, not allocator work: every milestone through the core l
 | Namespace | `KeenSharp` |
 | Libraries and NuGet IDs | `KeenSharp.*` (for example `KeenSharp.Sdk`) |
 | GitHub org, repo and CLI | `keensharp` |
-| File extension | `.keen` |
+| File extension | `.ks` |
 
-Plain `keen` is avoided as an identifier: the Keen.io analytics company owns the `keen` GitHub org and the `Keen.NET` NuGet package, and a Keen Code CLI agent exists. Earlier working names were CrustSharp and ScopeSharp.
+Plain `keen` is avoided as an identifier: the Keen.io analytics company owns the `keen` GitHub org and the `Keen.NET` NuGet package, and a Keen Code CLI agent exists. Earlier working names were CrustSharp and ScopeSharp. The source extension was `.keen` until Dec 15, 2026; `.ks` is shorter and matches the `KS` rule prefix, though Red Hat Kickstart files and some Java keystores also use it, so editors may mislabel `.ks` files until a Keen# grammar exists.
 
-GC-free libraries carry `[assembly: NoGC]` and the `.NoGC` package suffix; "NoNet" is the informal name for the ecosystem.
-
-Headline: "Memory-efficient code without the memory management." Taglines: "C# without the garbage.", "Scope decides." and "Where you declare it is how long it lives."
+Headline: "Memory-efficient code without the memory management." Taglines: "C# without the garbage." and "Every allocation says where its memory comes from."
