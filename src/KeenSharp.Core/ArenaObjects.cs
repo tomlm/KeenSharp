@@ -32,8 +32,9 @@ public interface IObjectAllocator
     /// <summary>
     /// Hands out an object of <typeparamref name="T"/> that the allocator holds: reused (as its last user left it) or
     /// newly created. The caller sets every field before using it. It is released with everything else the allocator
-    /// holds, never on its own.
+    /// holds, never on its own: it lives in the allocator's region (Patina's <c>[return: RegionOf]</c>, PAT032).
     /// </summary>
+    [return: Patina.RegionOf]
     T NewObject<T>()
         where T : class, IArenaObject<T>;
 }

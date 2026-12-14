@@ -111,12 +111,14 @@ public struct Arena : IDisposable, IObjectAllocator
     /// object still holds keep their targets alive until they are overwritten or the arena is disposed.
     /// </para>
     /// <para>
-    /// Not marked <c>[return: AllocatedFrom]</c>: the object is not owned by the caller, and is never released on its
-    /// own (the arena is). For Patina it is a borrow of the arena.
+    /// <c>[return: RegionOf]</c>, not <c>[return: AllocatedFrom]</c>: the object is not owned by the caller, and is never
+    /// released on its own (the arena is). It lives in the arena's region, and Patina reports it leaving that region
+    /// (PAT032) when its class is <c>[ArenaObject]</c>, as the Keen# compiler marks arena classes.
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [return: RegionOf]
     public readonly T NewObject<T>()
         where T : class, IArenaObject<T>
     {

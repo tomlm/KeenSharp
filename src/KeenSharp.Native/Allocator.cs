@@ -23,9 +23,11 @@ public static unsafe class Allocator
     /// <summary>
     /// Allocates one <typeparamref name="T"/>, zeroed and aligned for <typeparamref name="T"/>, from
     /// <paramref name="allocator"/>. Free it with <see cref="Drop{T, TAlloc}"/> on the same allocator; it must not
-    /// outlive the allocator.
+    /// outlive the allocator: for an <c>[ArenaObject]</c> struct (a Keen# native class), Patina reports a pointer that
+    /// leaves the allocator's region (PAT032).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [return: Patina.RegionOf(nameof(allocator))]
     public static T* New<T, TAlloc>(ref TAlloc allocator)
         where T : unmanaged
         where TAlloc : IAllocator
