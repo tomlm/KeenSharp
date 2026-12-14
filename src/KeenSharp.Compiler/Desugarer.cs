@@ -145,7 +145,10 @@ public static class Desugarer
                 return;
             }
 
-            edits.Add(new TextEdit(keyword.Span, keyword.Text == "move" ? MovePrefix : TakePrefix));
+            // 'move x' -> 'Move(x)': drop the space after the keyword too, unless a line break is in it.
+            var between = TextSpan.FromBounds(keyword.SpanStart, next.SpanStart);
+            var replaced = source.ToString(between).Contains('\n') ? keyword.Span : between;
+            edits.Add(new TextEdit(replaced, keyword.Text == "move" ? MovePrefix : TakePrefix));
             edits.Add(new TextEdit(new TextSpan(tokens[last].Span.End, 0), ")"));
             return;
         }

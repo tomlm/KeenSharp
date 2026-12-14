@@ -29,6 +29,9 @@
     <ProjectReference Include="..\..\src\KeenSharp.Compiler\KeenSharp.Compiler.csproj" />
     <ProjectReference Include="..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
     <ProjectReference Include="..\..\src\KeenSharp.Verifier\KeenSharp.Verifier.csproj" />
+    <!-- Built first, not referenced: EndToEndTests runs keensharp out of process, and builds a project that uses it. -->
+    <ProjectReference Include="..\..\src\KeenSharp.Compiler.Cli\KeenSharp.Compiler.Cli.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\KeenSharp.Verifier.Cli\KeenSharp.Verifier.Cli.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
