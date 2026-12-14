@@ -1,85 +1,130 @@
 # Milestone 1 spike results
 
 **The claim:** plain C#, written under strict Patina ownership rules and checked by the IL verifier, can run a real
-workload with zero GC allocations and equal or better throughput.
+workload with flat steady-state allocations and equal or better throughput: on managed pools by default, and with zero
+GC allocations on native backings as an opt-in.
 
 **The workload:** the XTerm.NET terminal cell buffer, in four versions:
 
-- **`CellBuffer.Baseline`:** a trimmed copy with its allocation behavior unchanged. Lines are GC objects in a ring.
-- **`CellBuffer.NoGC`:** a rewrite that puts every line in one native block; a line is a slot number.
-  `[assembly: NoGC]`.
-- **`CellBuffer.NativePooled`:** keeps the baseline's shape, but every line is a `NativeLease<BufferCell>` from a
-  `KeenSharp.Native` `NativePool<BufferCell>`. This is what Keen#'s `class Line` with a native pool allocator lowers
-  to. `[assembly: NoGC]`.
-- **`CellBuffer.Pooled`:** the same shape on the managed default backing: every line is a `Lease<BufferCell>` from a
-  `KeenSharp.Core` `Pool<BufferCell>` (ArrayPool-backed). `[assembly: PooledGC]`.
+| Version | Shape | Backing | Level |
+| --- | --- | --- | --- |
+| `CellBuffer.Baseline` | Trimmed copy, allocation behavior unchanged: lines are GC objects in a ring | GC | none |
+| `CellBuffer.Pooled` | The baseline's shape; every line is a `Lease<BufferCell>` from a `KeenSharp.Core` `Pool<BufferCell>` | Managed (`ArrayPool`) | `PooledGC` |
+| `CellBuffer.NativePooled` | The same shape; every line is a `NativeLease<BufferCell>` from a `KeenSharp.Native` `NativePool<BufferCell>` | Native | `NoGC` |
+| `CellBuffer.NoGC` | Every line in one native block; a line is a slot number | Native | `NoGC` |
 
-> **Names changed (Dec 13, 2026).** The design now makes managed pools the default and native allocators an optional
-> package. What these results called "Pooled" was the native-pool variant; it is now `CellBuffer.NativePooled`, and
-> the columns and text below say so. `CellBuffer.Pooled` is a new managed-pool variant that has **not been
-> benchmarked yet: its numbers are pending a re-run** of the benchmark suite and the footprint harness, which now
-> include it. The allocators described here moved from `KeenSharp.Core` to `KeenSharp.Native` and were renamed
-> (`NativePool<T>`, `NativeLease<T>`, `NativeArena`).
+`Pooled` and `NativePooled` are what Keen#'s `class Line` lowers to with a managed or a native pool in scope.
 
-## Result
+## Result: milestone 1 exit criteria met
 
 | Exit criterion | Status |
 | --- | --- |
-| Builds with `[assembly: NoGC]`, `PatinaStrict=true` and the verifier | Met for both native rewrites: NoGC 91 methods, NativePooled 89, the allocators 46 (then in `KeenSharp.Core`, now `KeenSharp.Native`; three `[AllowGC]` sites: two panic messages and an AppContext switch read). 0 violations. The managed `CellBuffer.Pooled` builds at `[assembly: PooledGC]` with 0 violations. |
-| Zero GC allocations on every operation | Met for the native rewrites: `Allocated` is 0 for NoGC and NativePooled in every benchmark row below, and `AllocAssert.Zero` holds in tests. The managed Pooled variant passes `AllocAssert.Zero` after warm-up in tests; benchmark numbers pending. |
-| Same behavior as the baseline | Met: shared behavior tests run against all four, plus a differential fuzzer that compares full state after every step (40 seeds × 500 operations per rewrite). For both pooled variants it also checks that leases out always equal lines held. |
-| Equal or better throughput | Met for the native rewrites, apart from one inconclusive row: both are equal or faster in 6 of 7 scenarios. Scroll-while-filling is too noisy to call, and by median it favors the baseline over NativePooled. Managed Pooled: pending a re-run. |
+| Builds under strict Patina and the verifier at its declared level | Met. Every assembly checked, 0 violations: `CellBuffer.Pooled` (90 methods) and `KeenSharp.Core` (56) at `PooledGC`; `CellBuffer.NoGC` (91), `CellBuffer.NativePooled` (89) and `KeenSharp.Native` (76) at `NoGC`. The only `[AllowGC]` sites are panic messages, the debug-guard switch read, and the `NativeMemoryManager<T>` factories. |
+| Flat steady-state allocations | Met. The native rewrites allocate nothing on the GC heap in any benchmark or footprint run. The managed `Pooled` allocates nothing once its pool is warm. Its arrays are rented the first time scrollback grows, so the scroll-while-filling benchmark and process start-up show allocations, and the 10-second footprint runs show 0 bytes in the measured workload. |
+| Same behavior as the baseline | Met: shared behavior tests against all four, plus a differential fuzzer that compares full state after every step (40 seeds × 500 operations per rewrite). For both pooled variants it also checks that leases out always equal lines held. |
+| Equal or better throughput | Met. Every rewrite is equal or faster in every scenario except scroll-while-filling, which is too noisy to call. The managed pool is the slowest rewrite on region scrolls and scroll-down, and still not slower than the baseline. |
+| A list of the friction only a compiler fixes | Met: below. |
 
 ## Benchmarks
 
 BenchmarkDotNet 0.15.8, .NET 10.0.16 (JIT), 13th Gen Intel Core i7-1360P (laptop), Windows 11. The grid is 240×67
-with 1,000 lines of scrollback, matching XTerm.NET's `ParseBenchmarks`.
+with 1,000 lines of scrollback, matching XTerm.NET's `ParseBenchmarks`. All 28 rows come from one run of the final
+code; ratios are against the baseline in the same run. This laptop varies by 20–30% between runs (the baseline's
+print time has ranged from 28 to 44 µs across runs), so compare ratios, not absolute times. Run it yourself with
+`dotnet run -c Release --project benchmarks/CellBuffer.Benchmarks -- --filter "*"`.
 
-Each scenario's three columns come from the same run of the code at the time, before the managed `CellBuffer.Pooled`
-existed; the suite now has a fourth column for it, and those numbers are pending a re-run. The print and scroll-at-capacity rows are
-from a re-run, because the full run's NoGC numbers for those two were visibly disturbed (standard deviation above
-30%). Run it yourself with `dotnet run -c Release --project benchmarks/CellBuffer.Benchmarks -- --filter "*"`.
+| Scenario | Baseline | Pooled (managed) | NativePooled | NoGC | Baseline allocated |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Print a full screen (wraps and scrolls every row, at capacity) | 36.12 µs | 31.87 µs (0.88) | 35.55 µs (0.98) | 36.41 µs (1.01) | 0 |
+| Full-screen scroll at capacity (the baseline's recycling path) | 382.2 ns | 276.6 ns (0.73) | 356.2 ns (0.93) | 363.5 ns (0.95) | 0 |
+| Region scroll (DECSTBM rows 1-65, the tmux shape) | 1,267.0 ns | 1,119.1 ns (0.91) | 440.3 ns (0.36) | 404.3 ns (0.33) | 4,896 B per line |
+| Scroll down (RI, CSI T) | 1,942.8 ns | 1,122.0 ns (0.61) | 580.8 ns (0.32) | 357.6 ns (0.19) | 4,896 B per line |
+| Erase screen (ED 2) | 17.61 µs | 16.41 µs (0.93) | 15.78 µs (0.90) | 16.02 µs (0.91) | 0 |
+| Resize 240×67 to 200×50 and back, full scrollback | 2,114.2 µs | 101.9 µs (0.05) | 79.2 µs (0.04) | 565.2 µs (0.28) | 8,873,832 B |
+| Full-screen scroll while scrollback fills (per line, median) | 3.04 µs | 2.58 µs | 3.87 µs | 3.22 µs | 4,864 B per line |
 
-| Scenario | Baseline | NoGC | NativePooled | Baseline allocated |
-| --- | ---: | ---: | ---: | ---: |
-| Print a full screen (wraps and scrolls every row, at capacity) | 28.51 µs | 28.33 µs (0.99) | 28.50 µs (1.00) | 0 |
-| Full-screen scroll at capacity (the baseline's recycling path) | 238.0 ns | 226.2 ns (0.95) | 231.3 ns (0.97) | 0 |
-| Region scroll (DECSTBM rows 1-65, the tmux shape) | 802.6 ns | 238.6 ns (0.30) | 271.2 ns (0.34) | 4,896 B per line |
-| Scroll down (RI, CSI T) | 1,023.1 ns | 276.6 ns (0.27) | 330.7 ns (0.32) | 4,896 B per line |
-| Erase screen (ED 2) | 15.81 µs (13.84 median) | 12.24 µs (0.81) | 12.35 µs (0.81) | 0 |
-| Resize 240×67 to 200×50 and back, full scrollback | 1,127.3 µs | 338.6 µs (0.30) | 59.5 µs (0.05) | 8,873,832 B |
-| Full-screen scroll while scrollback fills (per line, median) | 1.285 µs | 1.237 µs | 1.703 µs | 4,864 B per line |
-
-Neither native rewrite allocates on the GC heap in any row. (Managed Pooled: numbers pending a re-run.)
+GC allocations by the rewrites: none in any row, except `Pooled` in the scroll-while-filling row (5,144 B per line),
+where every line is the first rent of its array from a cold pool.
 
 ### Reading the numbers
 
-- **Where the baseline already avoided allocation, both native rewrites match it.** That covers printing, scrolling at
-  capacity and erasing. XTerm.NET had already been through a zero-allocation pass for these paths.
-- **Where the baseline allocates, both native rewrites are about 3× faster.** Region scrolls and scroll-down splice a new
-  line object into the ring and allocate about 4.8 KB per line.
-  - NoGC rotates slot numbers and clears one slot.
-  - NativePooled does what the baseline does: it returns the dropped line's lease and takes a new one from the pool. That is a native
-    free-list pop and push, so it still runs 3× faster. Keeping the line-per-object shape costs only about 13% over
-    NoGC.
-- **Resize:**
-  - The baseline allocates a new array per line.
-  - NoGC rearranges rows inside its existing block.
-  - NativePooled copies no cells at all: slots can be longer than lines, so narrowing uses fewer cells of each slot and
-    widening pads within it, and only the small line entries move. That makes it 19× faster than the baseline.
+- **Printing, scrolling at capacity and erasing:** every rewrite matches or beats the baseline, which had already been
+  through a zero-allocation pass for these paths. The managed `Pooled` is the fastest of the four here, plausibly
+  because a managed `Span` over an array lets the JIT keep bounds-check elimination and vectorized fills.
+- **Region scroll and scroll-down:** where the baseline allocates a new line object (about 4.8 KB) per line.
+  - NoGC rotates slot numbers: 3–5× faster.
+  - NativePooled returns the dropped line's lease and takes a new one, a native free-list pop and push: about 3× faster.
+  - The managed `Pooled` does the same through its own `ArrayPool` instance, whose rent and return take a lock: it is
+    1.1–1.7× faster than the baseline, but 1.9–2.5× slower than the native pool. This is the one place the design's
+    "the throughput difference is small" doesn't hold. A managed pool that keeps its own single-threaded free list
+    of arrays, instead of going through `ArrayPool`, would likely close most of the gap; that is a design choice
+    (it means not building on `ArrayPool` for this pool), noted in the plan.
+- **Resize:** the baseline allocates a new array per line. NoGC rearranges rows inside its block. Both pooled variants
+  copy no cells: slots may be longer than lines, so only the small line entries move. That makes them 20–27× faster.
 - **Scroll while scrollback fills is inconclusive.** Each iteration starts from an empty buffer, so the benchmark
-  runs only 20 single-shot iterations, and the standard deviation is as large as the mean.
-  - By median, NoGC is even with the baseline and NativePooled is slower (1.70 µs against 1.29 µs).
-  - A likely cause is first touch: both rewrites write into native pages that have never been used, while the
-    baseline allocates from GC memory that is already mapped. NativePooled also zeroes each slot in `New()` before filling
-    it.
-  - This only happens until scrollback is full, once per session. Pre-touching the memory at construction, or
-    skipping the zeroing when the caller fills the slot anyway, are the fixes to try if it matters.
+  runs only 20 single-shot iterations, and the standard deviation is as large as the mean. It is also the only
+  scenario where the managed pool is cold.
 - **The baseline's allocations are gen0 and gen1 garbage.** At 240 columns every new line is about 4.8 KB, and a
-  resize produces about 8.9 MB. Without a GC, that becomes no pauses at all: the spike's actual goal.
-- **Not measured yet:** NativeAOT and memory footprint. All of these numbers come from the JIT with dynamic
-  profile-guided optimization, which can make hot loops faster than NativeAOT's ahead-of-time code. Comparing working
-  set and throughput of all four under NativeAOT is the natural next benchmark (`benchmarks/CellBuffer.Footprint`).
+  resize produces about 8.9 MB.
+
+## Footprint: JIT and NativeAOT
+
+`benchmarks/CellBuffer.Footprint` runs a mixed workload (full-screen prints, region scrolls, scroll-downs, erases and
+periodic 240×67 ↔ 200×50 resizes) at 240×67 with **10,000** lines of scrollback, in its own process per run, for 10
+seconds. Medians of 3 runs per row; same machine, idle. Run it with `benchmarks/CellBuffer.Footprint/run-footprint.ps1`.
+
+| Mode | Version | Throughput (steps/s) | GC allocated in workload | GC collections (gen0/1/2) | Peak working set | Private bytes |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| JIT | Baseline | 1,572 | 11.2 GB | 1,616 / 1,615 / 431 | 170.6 MB | 114.2 MB |
+| JIT | Pooled (managed) | 25,513 | 0 | 6 / 5 / 1 (start-up) | 76.9 MB | 66.2 MB |
+| JIT | NativePooled | 30,967 | 0 | 0 | 68.8 MB | 9.5 MB |
+| JIT | NoGC | 7,560 | 0 | 0 | 67.5 MB | 8.9 MB |
+| NativeAOT | Baseline | 1,760 | 12.5 GB | 1,820 / 1,819 / 478 | 157.8 MB | 90.8 MB |
+| NativeAOT | Pooled (managed) | 28,584 | 0 | 6 / 5 / 1 (start-up) | 61.2 MB | 60.6 MB |
+| NativeAOT | NativePooled | 35,843 | 0 | 0 | 54.2 MB | 4.5 MB |
+| NativeAOT | NoGC | 10,272 | 0 | 0 | 53.9 MB | 4.4 MB |
+
+- **Memory:** the cell data alone is about 48 MB (10,067 lines × 240 cells × 20 bytes). Every rewrite's peak working
+  set is close to that plus a small runtime: 54 MB for the native versions under NativeAOT, 61 MB for the managed pool.
+  The baseline needs 158–171 MB, because the GC keeps headroom on top of the live data.
+- **GC:** the baseline collects thousands of times in 10 seconds, including over 400 gen2 collections. The native
+  versions never collect. The managed pool collects a handful of times at start-up, while its arrays are first rented,
+  and never again: its ~51 MB of arrays live in gen2 for good. That is the "lives in gen 2; counted in heap size" row of
+  the design's backing comparison, measured.
+- **Throughput:** in this resize-heavy mix both pooled versions are 16–20× faster than the baseline, which allocates a
+  new array per line on every resize against 10,000 lines. The managed pool runs at 80–82% of the native pool's speed,
+  mostly the `ArrayPool` lock on region scrolls noted above. NoGC is slower than the pooled versions here because its
+  resize copies every row.
+- **NativeAOT** is faster than the JIT for every version (12–36%), and removes about 14 MB of JIT and code memory
+  from the working set. "Private bytes" for the native versions is low because their cell memory comes from the C
+  runtime heap, which the counter reports differently from the GC heap; peak working set is the comparable number.
+- This answers "does it use memory like a native program?" for this workload: under NativeAOT with native backings,
+  memory tracks live data within a few MB and the GC never runs. The .NET runtime is still in the process.
+
+## Friction only a compiler fixes
+
+This is the milestone's exit list: what writing these four versions in plain C# took, that Keen#'s compiler removes.
+It came up while writing `CellBuffer.NoGC`, `CellBuffer.NativePooled`, `CellBuffer.Pooled` and the allocators in
+`KeenSharp.Core` and `KeenSharp.Native`.
+
+| Friction in C# | What KeenSharp does instead |
+| --- | --- |
+| **Copying an owned struct.** Nothing in C# stops `var copy = grid;`, which aliases the native memory, and then both copies free it. Patina flags it (PAT010), but only in projects that run Patina; the tests and benchmarks don't. | `class` is move-only; copying is a compile error everywhere. |
+| **`using` versus passing by `ref`.** A `using var` local is read-only, so an owned struct that must be passed by `ref` (to `AllocAssert.Zero`, for example) can't use `using`. Every test needed `try/finally` around `Dispose`. | Drops are compiler-inserted, and borrows don't conflict with scope-end drops. |
+| **Dispose on every path.** An early `return` in `Dispose` left two blocks unfreed on one path (PAT006). Fixed by freeing unconditionally. | Drop is generated, with drop flags. |
+| **`[Owns]` on raw pointers.** Each `NativeMemory` field needed the attribute before Patina accepted storing an allocation in it (PAT005). | Fields of owned types own their values by type. |
+| **`unsafe` boilerplate.** Pointer arithmetic, `fixed`, row-address helpers, and manually dropping bounds checks in the hot loop to match the baseline's speed. | Owned classes lower to struct handles over native memory; the safe surface is the default. |
+| **Delegates.** The baseline's `Func<AttributeData>` provider had to become a plain field. Every lambda in a hot path has to be hand-rolled. | Lambdas lower to struct closures. |
+| **Exceptions and strings.** Argument checks go through throw helpers so string literals only appear on throw paths (KS005). | `Result<T, E>`; panics for the rest; UTF-8 strings. |
+| **Borrowed views.** `GetLine` returns a `Span<BufferCell>` into native memory. Nothing stops a caller keeping it across a `Resize`, which frees that memory. | The no-stored-borrows rule: a borrow cannot outlive the call that produced it. |
+| **Test plumbing.** Measuring allocations on owned state needed a custom `RefAction<T>` delegate type, because lambdas can't capture `ref` locals. | Struct closures over borrows. |
+| **Ownership behind pointers is invisible.** `CellBuffer.NativePooled` stores each line's lease in a native array of line structs. Patina can't follow ownership through a raw pointer, so a planted leak (a region scroll that never returned its lease) built cleanly; only the tests' lease-count invariant caught it. | Owned fields and collections of owned values are part of the type system, so the compiler drops and checks them. |
+| **Pointer idioms fight the analyzer.** `Own.Take` is generic and can't take a pointer, and Patina counts a pointer cast (`(byte*)state`) as a move. The allocators had to free through their fields directly and compute offsets inline. | Owned classes are written as classes; the pointers only exist in the lowered C#. |
+| **Struct constructors.** `new Arena()` silently skipped a constructor whose parameters were all optional and produced an arena with no memory, caught only by a test. | Owned `class` construction always runs a constructor. |
+| **Fixed-size slots.** A pool's slot length is fixed, so a terminal resize to a new width needed a design choice. The first version took every line from a new pool on a width change, and was 2× slower than the baseline. The fix makes slots longer than lines and keeps the pool. | `new Line()` from a scope's allocator; how slots are sized is the allocator's business. |
+| **Array elements hide ownership too.** The managed `CellBuffer.Pooled` keeps its line entries (each holding a lease) in a rented array. Patina doesn't track owners inside array elements, so storing a lease there needed `Own.Escape`, and the lease-count invariant in the tests is again the only check. | Collections of owned values are owned types: the compiler drops their elements and checks moves in and out. |
+| **Warm-up differs by backing.** A managed pool rents each array the first time it is needed, so growing scrollback allocates until the pool is warm, where the native slab exists up front. Zero-allocation tests had to say "after warm-up" explicitly. | Scope-routed `new` picks the backing; pre-warming a pool is one option on the allocator, not a code change. |
+| **The backing is not a one-line change in C#.** `Pooled` and `NativePooled` share their logic, but about 80 of their ~580 lines differ: pointer versus `ref` syntax, the pool and lease types, and where the line entries live (a managed lease holds an array reference, so it can't sit in native memory). | Swapping `using new Pool<T>(...)` for `using new NativePool<T>(...)` is the whole change; the lowering adapts. |
 
 ## What it took
 
