@@ -37,7 +37,7 @@ namespace KeenSharp;
 /// </para>
 /// </remarks>
 [Owned]
-public struct Arena : IDisposable
+public struct Arena : IDisposable, IObjectAllocator
 {
     /// <summary>The default chunk size: 64 KiB.</summary>
     public const int DefaultChunkSize = 64 * 1024;
@@ -98,7 +98,51 @@ public struct Arena : IDisposable
     }
 
     /// <summary>
-    /// Releases every allocation at once: returns every chunk but the first to the pool and keeps the first for reuse.
+    /// Hands out an object of the class <typeparamref name="T"/>: one the arena holds, as its last user left it, or a
+    /// new one while the arena grows. The caller sets every field; the Keen# compiler's lowering of <c>new T(...)</c>
+    /// from an arena runs the constructor body on it. The object is released with everything else at
+    /// <see cref="Reset"/> or <see cref="Dispose"/>, and kept for reuse until <see cref="Dispose"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The chunks hold only <c>unmanaged</c> values, which the GC does not scan, so objects live beside them: one list
+    /// of reusable <typeparamref name="T"/> objects per class, like <see cref="ObjectArena{T}"/>. After warm-up a
+    /// build-and-reset cycle makes no GC allocations. A reset makes every object available again; references a reused
+    /// object still holds keep their targets alive until they are overwritten or the arena is disposed.
+    /// </para>
+    /// <para>
+    /// Not marked <c>[return: AllocatedFrom]</c>: the object is not owned by the caller, and is never released on its
+    /// own (the arena is). For Patina it is a borrow of the arena.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly T NewObject<T>()
+        where T : class, IArenaObject<T>
+    {
+        var state = State;
+        var lists = state.Objects;
+        var slot = ArenaObjectSlot<T>.Index;
+        if ((uint)slot < (uint)lists.Length && lists[slot] is { } held)
+        {
+            var list = Unsafe.As<ArenaObjectList<T>>(held);
+            var used = list.Used;
+            var items = list.Items;
+            if ((uint)used < (uint)list.Created && (uint)used < (uint)items.Length)
+            {
+                list.Used = used + 1;
+                return items[used];
+            }
+
+            return list.Grow();
+        }
+
+        return state.AddObjectList<T>(slot).Grow();
+    }
+
+    /// <summary>
+    /// Releases every allocation at once: returns every chunk but the first to the pool and keeps the first for reuse,
+    /// and makes every object from <see cref="NewObject{T}"/> available again.
     /// Everything allocated before must no longer be in use. With debug guards on, the first chunk's used bytes are
     /// poisoned. Patina reports a span from the arena used after a reset (PAT002/PAT003).
     /// </summary>
@@ -145,6 +189,9 @@ public struct Arena : IDisposable
 
         // The chunks held, in order; [0, _count) are rented. The list itself is rented too, and grows by renting.
         private byte[][] _chunks = Lists.Rent(4);
+
+        // The object lists for NewObject<T>, indexed by each class's ArenaObjectSlot<T>.Index; null where a class has none.
+        private ArenaObjectList?[] _objects = [];
         private int _count;
         private int _current;
         private int _used;
@@ -156,6 +203,25 @@ public struct Arena : IDisposable
         public long Reserved { get; private set; }
 
         public bool Disposed { get; private set; }
+
+        public ArenaObjectList?[] Objects => _objects;
+
+        /// <summary>The first object of class <typeparamref name="T"/> from this arena: a list for its slot.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public ArenaObjectList<T> AddObjectList<T>(int slot)
+            where T : class, IArenaObject<T>
+        {
+            if (slot >= _objects.Length)
+            {
+                var larger = new ArenaObjectList?[Math.Max(slot + 1, _objects.Length * 2)];
+                _objects.AsSpan().CopyTo(larger);
+                _objects = larger;
+            }
+
+            var list = new ArenaObjectList<T>();
+            _objects[slot] = list;
+            return list;
+        }
 
         /// <summary>Hands out <paramref name="bytes"/> zeroed bytes at an 8-byte-aligned offset.</summary>
         public Span<byte> Bump(int bytes)
@@ -175,6 +241,14 @@ public struct Arena : IDisposable
 
         public void Reset()
         {
+            foreach (var list in _objects)
+            {
+                if (list is not null)
+                {
+                    list.Used = 0;
+                }
+            }
+
             if (_count == 0)
             {
                 return;
@@ -196,6 +270,7 @@ public struct Arena : IDisposable
             ReturnChunks(from: 0);
             Lists.Return(_chunks, clearArray: true);
             _chunks = [];
+            _objects = [];
             Disposed = true;
         }
 
