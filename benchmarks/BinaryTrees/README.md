@@ -128,6 +128,52 @@ Rust programs, checks every program's output, and times them with [hyperfine](ht
 
 Run it on a quiet machine: at a few hundred milliseconds per run, another busy process can swing the results by 30%.
 
+## Results (depth 21)
+
+hyperfine 2.0.0, 10 runs and 2 warm-ups per command, each in its own process; NativeAOT (win-x64) for the .NET
+programs, `--release` with `target-cpu=native` for Rust; server GC for .NET (as the published C# program uses). 13th
+Gen Intel Core i7-1360P laptop, Windows 11, on a quiet machine, Dec 14, 2026. Every program's output was checked
+against `expected/n21.txt` first. The Keen# columns are the hand-written lowerings, not compiler output yet.
+
+**Parallel, 4 threads**
+
+| Program | Mean | vs Rust, same structure |
+| --- | ---: | ---: |
+| Rust #5: bumpalo + rayon, a fresh arena per tree | 2.32 s ± 0.08 | 1.47× slower |
+| Rust: 4 workers, one arena each, reset per tree (`bump_workers`) | **1.58 s ± 0.03** | 1.00 |
+| C# on the GC (the published C# program) | 7.22 s ± 0.17 | 4.6× slower |
+| Keen# PooledGC lowering (object arena per worker) | 4.60 s ± 0.50 | 2.9× slower |
+| Keen# NoGC lowering (native arena per worker) | 1.85 s ± 0.08 | 1.17× slower |
+
+**Single-threaded**
+
+| Program | Mean | vs Rust, same structure |
+| --- | ---: | ---: |
+| Rust: a `Box` per node (`box_single`) | 49.0 s ± 3.5 | (see below) |
+| Rust: one arena, reset per tree (`bump_single`) | **3.09 s ± 0.13** | 1.00 |
+| C# on the GC | 13.5 s ± 0.7 | 4.4× slower |
+| Keen# PooledGC lowering | 8.2 s ± 1.3 | 2.7× slower |
+| Keen# NoGC lowering | 4.42 s ± 0.32 | 1.43× slower |
+
+Reading them:
+
+- **Compare like with like.** Against Rust with the same structure (one arena per worker, reset per tree), the NoGC
+  lowering is 17% slower on 4 threads and 43% slower on one. It looked 20% faster than Rust #5, but that came from
+  Rust #5's structure, not from Keen#: a fresh bumpalo arena per tree costs Rust #5 32% against its own per-worker
+  version.
+- **Arenas are the whole game.** Per-node allocation is slow everywhere: the GC version is 4–5× behind the arena
+  versions, and Rust's `Box` per node takes 49 s. That last number is mostly the Windows heap (`HeapAlloc`) under
+  millions of small allocations and frees; on Linux with glibc it would be several times faster, so don't read it as
+  "Rust is slow".
+- **PooledGC is the GC-friendly middle:** 1.6–1.7× faster than the GC version by reusing node objects, but the nodes
+  are still GC objects that the collector traces, so it stays well behind native memory.
+- **What's left between NoGC and Rust:** the per-node path is now a capacity check, a pointer bump and zeroing 16 bytes,
+  close to bumpalo's. The remaining gap is plausibly code generation (NativeAOT's RyuJIT versus LLVM on a recursive
+  hot loop), the zeroing (bumpalo writes the node directly), and the disposed-arena check per node. Worth profiling
+  once the compiler generates this code itself.
+- Before the NativeArena rewrite (Dec 14), `Reset()` kept only the first 64 KiB chunk, so every depth-21 tree
+  re-malloced about a thousand chunks.
+
 ## Rust
 
 See [rust/README.md](rust/README.md). Besides Rust #5 (`src/main.rs`), the Cargo project builds two single-threaded

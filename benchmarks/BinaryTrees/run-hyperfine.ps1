@@ -8,7 +8,8 @@
     program's output at the chosen depth against expected/n<Depth>.txt (when it exists), then runs hyperfine on two
     groups, each command in its own process with -N (no shell):
 
-      parallel  Rust #5 (bumpalo + rayon, RAYON_NUM_THREADS=Threads) and the C# variants with --workers Threads.
+      parallel  Rust #5 (bumpalo + rayon, RAYON_NUM_THREADS=Threads), Rust bump_workers (the Keen# lowerings' own
+                structure: one arena per worker thread, reset per tree), and the C# variants with --workers Threads.
       single    Rust box_single (a Box per node) and bump_single (one bumpalo arena, reset per tree), and the C#
                 variants with --workers 1.
 
@@ -53,7 +54,7 @@ foreach ($v in $csharp) {
     $exe[$v] = Join-Path $PSScriptRoot "BinaryTrees.$v/bin/Release/net10.0/$rid/publish/BinaryTrees.$v.exe"
 }
 $rustDir = Join-Path $PSScriptRoot 'rust'
-foreach ($r in @('binarytrees', 'box_single', 'bump_single')) {
+foreach ($r in @('binarytrees', 'bump_workers', 'box_single', 'bump_single')) {
     $exe[$r] = Join-Path $rustDir "target/release/$r.exe"
 }
 
@@ -101,6 +102,7 @@ foreach ($group in $Groups) {
         $env:RAYON_NUM_THREADS = [string]$Threads
         $commands = @(
             @{ Name = "Rust #5 (bumpalo + rayon, $Threads threads)"; Cmd = "`"$($exe['binarytrees'])`" $Depth" }
+            @{ Name = "Rust bumpalo, $Threads workers, reset per tree"; Cmd = "`"$($exe['bump_workers'])`" $Depth" }
             @{ Name = "C# GC (NativeAOT, $Threads workers, $gcLabel)"; Cmd = "`"$($exe['CSharpGC'])`" $Depth --workers $Threads" }
             @{ Name = "Keen# PooledGC lowering (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['PooledGC'])`" $Depth --workers $Threads" }
             @{ Name = "Keen# NoGC lowering (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['NoGC'])`" $Depth --workers $Threads" }
