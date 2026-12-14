@@ -110,6 +110,25 @@ arena and native-backed owned classes.
 9. **`gc { }` around thread setup.** The `gc { }` block is in milestone 2. Lending `checks` slices to tasks is a
    borrow that crosses threads, which v1 doesn't check (no `Send`/`Sync`, a design non-goal).
 
+### Timing with hyperfine
+
+`run-hyperfine.ps1` (PowerShell 7) is for the published numbers: it publishes the C# variants as NativeAOT, builds the
+Rust programs, checks every program's output, and times them with [hyperfine](https://github.com/sharkdp/hyperfine)
+(10 runs and 2 warm-ups by default, each in its own process). It compares like with like in two groups:
+
+| Group | Rust | C# and Keen# lowerings |
+| --- | --- | --- |
+| `parallel` | Rust #5: bumpalo + rayon, `RAYON_NUM_THREADS` = `-Threads` | `--workers` = `-Threads` (default 4) |
+| `single` | `box_single` (a `Box` per node, freed node by node) and `bump_single` (one bumpalo arena, `reset()` per tree) | `--workers 1` |
+
+```powershell
+./run-hyperfine.ps1                       # depth 21, 10 runs, 2 warm-ups, 4 threads; results in results/
+./run-hyperfine.ps1 -WorkstationGC        # .NET with DOTNET_gcServer=0
+```
+
+Run it on a quiet machine: at a few hundred milliseconds per run, another busy process can swing the results by 30%.
+
 ## Rust
 
-See [rust/README.md](rust/README.md).
+See [rust/README.md](rust/README.md). Besides Rust #5 (`src/main.rs`), the Cargo project builds two single-threaded
+comparison programs in `src/bin`: `box_single` and `bump_single`. They aren't Benchmarks Game entries.
