@@ -346,9 +346,14 @@ public class DiagnosticTests
             }
             """));
 
+    /// <summary>
+    /// An implicit copy is PAT010 at the copy. Both locals are owned, so both are dropped: the drop of 'a', which the
+    /// copy moved without clearing it, is PAT002 at the end of its scope (it would dispose the value twice). Only a
+    /// clearing move (<c>move a</c>, <c>Own.Move(ref a)</c>) makes that drop quiet.
+    /// </summary>
     [Fact]
-    public async Task Implicit_Copy_Of_An_Owned_Class_Is_PAT010_At_The_Keen_Line_Only()
-        => Assert.Equal([$"PAT010 Test.keen:{First + 5}"], await PatinaAsync("""
+    public async Task Implicit_Copy_Of_An_Owned_Class_Is_PAT010_And_Its_Drop_Is_PAT002()
+        => Assert.Equal([$"PAT010 Test.keen:{First + 5}", $"PAT002 Test.keen:{First + 7}"], await PatinaAsync("""
             public static class T
             {
                 public static int M()

@@ -5,7 +5,6 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace KeenSharp.Compiler;
 
@@ -107,14 +106,7 @@ public static class KeenCompiler
             var lowerer = new Lowerer(binding.GetSemanticModel(tree), facts, source, diagnostics);
             var root = (CompilationUnitSyntax)lowerer.Visit(tree.GetRoot())!;
             var newLine = source.Text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-            if (lowerer.UsesOwn)
-            {
-                root = WithBlockNamespace(root, newLine);
-            }
-
-            var text = Header(source.Path, newLine)
-                + LineDirectiveWriter.Write(root, source.Path, newLine)
-                + (lowerer.UsesOwn ? newLine + "#line hidden" + newLine + Lowerer.OwnCopy(newLine) : string.Empty);
+            var text = Header(source.Path, newLine) + LineDirectiveWriter.Write(root, source.Path, newLine);
             outputs.Add(new KeenOutput(source.Path, text));
         }
 
@@ -128,32 +120,4 @@ public static class KeenCompiler
     private static string Header(string path, string newLine)
         => "// Lowered from " + Path.GetFileName(path) + " by the Keen# compiler (keensharp). Edit the .keen file, not this one." + newLine
             + "// #line directives map the code back to the .keen source, for diagnostics and the debugger." + newLine;
-
-    /// <summary>
-    /// A file-scoped namespace covers the whole file, so the file's copy of <c>Patina.Own</c> couldn't follow it.
-    /// Turn <c>namespace N;</c> into <c>namespace N { ... }</c>, on the same lines.
-    /// </summary>
-    private static CompilationUnitSyntax WithBlockNamespace(CompilationUnitSyntax root, string newLine)
-    {
-        if (root.Members.OfType<FileScopedNamespaceDeclarationSyntax>().FirstOrDefault() is not { } fileScoped)
-        {
-            return root;
-        }
-
-        var semicolon = fileScoped.SemicolonToken;
-        var open = Token(semicolon.LeadingTrivia, SyntaxKind.OpenBraceToken, semicolon.TrailingTrivia)
-            .WithAdditionalAnnotations(semicolon.GetAnnotations(Lowerer.LineAnnotationKind));
-        var block = NamespaceDeclaration(
-            fileScoped.AttributeLists,
-            fileScoped.Modifiers,
-            fileScoped.NamespaceKeyword,
-            fileScoped.Name.WithTrailingTrivia(Space),
-            open,
-            fileScoped.Externs,
-            fileScoped.Usings,
-            fileScoped.Members,
-            Token(SyntaxKind.CloseBraceToken).WithLeadingTrivia(EndOfLine(newLine)).WithTrailingTrivia(EndOfLine(newLine)),
-            default);
-        return root.ReplaceNode(fileScoped, block);
-    }
 }

@@ -63,13 +63,13 @@ public class LoweredShapeTests
     [Theory]
     // Rule 1: moves and takes.
     [InlineData("Keep(global::Patina.Own.Move(ref b));")]
-    [InlineData("public Buffer TakeValue() => global::Patina.Own.Take(ref _value);")]
+    // A non-nullable field gets '!': Own.Take(ref T? location) writes null to it.
+    [InlineData("public Buffer TakeValue() => global::Patina.Own.Take(ref _value!);")]
     // Rule 2: return moves implicitly.
     [InlineData("return global::Patina.Own.Take(ref b);")]
     // Rule 3: owned locals and parameters drop at scope end; struct values without '?.'.
     [InlineData("            b?.Dispose();")]
     [InlineData("            lease.Dispose();")]
-    [InlineData("#pragma warning disable PAT002, PAT003")]
     [InlineData("public static void Send()")]
     [InlineData("static void Keep([global::Patina.Owns] Buffer b)")]
     // Rule 4: overwriting an owned field drops the old value.
@@ -82,18 +82,16 @@ public class LoweredShapeTests
     [InlineData("[global::Patina.Owns] private Buffer _other;")]
     [InlineData("    private int _count;")]
     [InlineData("public virtual void Dispose()")]
-    [InlineData("global::Patina.Own.Take(ref this._other)?.Dispose();")]
-    // The file's copy of Patina.Own, after the block-scoped namespace it now needs.
-    [InlineData("namespace N {")]
-    [InlineData("file static class Own")]
-    [InlineData("public static T Move<[global::Patina.MoveSafe] T>(ref T location)")]
+    [InlineData("global::Patina.Own.Take(ref this._other!)?.Dispose();")]
+    // The file-scoped namespace stays.
+    [InlineData("namespace N;")]
     public void Lowered_Code_Contains(string fragment)
         => Assert.Contains(fragment, Lowered);
 
     [Fact]
     public void Fields_Drop_In_Reverse_Declaration_Order()
         => Assert.True(
-            Lowered.IndexOf("Take(ref this._other)") < Lowered.IndexOf("Take(ref this._value)"),
+            Lowered.IndexOf("Take(ref this._other!)") < Lowered.IndexOf("Take(ref this._value!)"),
             Lowered);
 
     [Fact]
@@ -234,7 +232,7 @@ public class LoweredShapeTests
     [Fact]
     public void Allocators_Drop_After_The_Owned_Fields()
     {
-        var order = new[] { "Take(ref this._counts)", "Take(ref this._first)", "Take(ref this._lines)", "Take(ref this.bytes)", "Take(ref this.__keenAlloc0)" }
+        var order = new[] { "Take(ref this._counts)", "Take(ref this._first!)", "Take(ref this._lines)", "Take(ref this.bytes)", "Take(ref this.__keenAlloc0)" }
             .Select(f => Lowered2.IndexOf(f, StringComparison.Ordinal))
             .ToArray();
         Assert.True(order.All(i => i >= 0), Lowered2);
@@ -284,10 +282,13 @@ public class LoweredShapeTests
         Assert.DoesNotContain("__keenThis", lowered);
     }
 
-    [Fact]
-    public void A_File_Without_Moves_Gets_No_Own_Copy()
-    {
-        var lowered = Keen.LowerText("public static class S { public static int M() => 1; }");
-        Assert.DoesNotContain("file static class Own", lowered);
-    }
+    /// <summary>
+    /// Patina 1.3's clearing move, <c>Own.Move(ref x)</c>, lets a drop after a move stay quiet: no pragma around the
+    /// drops, and no file-local copy of <c>Patina.Own</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("#pragma")]
+    [InlineData("class Own")]
+    public void Lowered_Code_Has_No_Patina_Workarounds(string fragment)
+        => Assert.DoesNotContain(fragment, Lowered);
 }
