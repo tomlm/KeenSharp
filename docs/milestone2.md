@@ -98,24 +98,19 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
 
 Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.keen` locations.
 
-## Special-cased .NET types
+## How .NET types fit
 
-design.md ("Special-cased .NET types") lists the .NET types Keen# treats specially, so ordinary C# keeps working and
-memory-efficient code needs no extra syntax. Milestone 2 takes the ones that need only the compiler and `KeenSharp.Core`; the rest need the
-core library or struct closures and wait for milestone 3.
+design.md ("How .NET types fit the ownership model") keeps BCL special cases to a minimum: ordinary .NET code keeps its
+C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
 
 | design.md | Milestone 2 |
 | --- | --- |
-| `new T[n]` routed to the scope's allocator | Phase 2 (rule 8). Without an allocator: an owned array from `ArrayPool<T>.Shared` |
-| `IDisposable`: an owned type's drop calls `Dispose()` | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
-| `Span<T>`/`ReadOnlySpan<T>` are borrows | Already true: they are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
-| `IMemoryOwner<T>` and `Memory<T>` | Phase 2. `OwnedArray<T>` implements `IMemoryOwner<T>`; an `IMemoryOwner<T>` from C# is owned in `.keen` code (it is `IDisposable`, so the rule above covers it) |
-| `params T[]` calls use a `params ReadOnlySpan<T>` overload | Already C# 13 overload resolution. The optional allocation analyzer reports calls that still build an array (KS003) in marked members |
-| `throw new X(...)` exempt | Already the allocation analyzer's behavior (KS001 allows an exception that flows straight to `throw`) |
-| String `+`, interpolation and `KString` | Milestone 3 (core library) |
-| `new List<T>()` and other BCL collections | Milestone 3 (owned collections) |
-| Lambdas, `foreach` over interfaces, `async`, events | Milestone 3 (struct closures); until then they allocate as in C#, and the analyzer reports them in marked members |
-| Boxing | Allowed; the analyzer reports it in marked members (KS002); the quick fix is IDE work (milestone 5) |
+| `IDisposable` is drop | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. Disposable parameters borrow. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
+| `Span<T>`, `ReadOnlySpan<T>`, `in`, `ref` are borrows | Already true: spans are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
+| Arrays follow `using new` | Phase 2 (rule 8): with a `Pool<T>` in scope, `new T[n]` comes from it. Without an allocator, design.md now says a GC array, as in C#; phase 2 as built rents an owned array from `ArrayPool<T>.Shared` instead (see [Phase 2 as built](#phase-2-as-built)) |
+| BCL calls are checked through annotation packs | Milestone 4 (interop). Until then, BCL methods are treated as Patina treats them today |
+| `in string` borrows (`BorrowedTextHandler`) | Milestone 3 (core library) |
+| `IMemoryOwner<T>` / `Memory<T>` in both directions | After v1 in design.md. Phase 2 already has `OwnedArray<T>` implement `IMemoryOwner<T>`, and an `IMemoryOwner<T>` from C# is owned through the `IDisposable` rule |
 
 ## Phases
 
@@ -125,8 +120,8 @@ core library or struct closures and wait for milestone 3.
    - samples: patterns #1, #2, #5, and a reduced Router/Frame without `using new`.
 2. **Phase 2, structs, arrays and allocators** (done, Dec 2026; see [Phase 2 as built](#phase-2-as-built)):
    - owned structs, owned arrays, allocator declarations and `new` resolution (rules 5–8), and consuming methods (rule 10);
-   - the milestone 2 rows of [Special-cased .NET types](#special-cased-net-types): `IDisposable` values as owned
-     values with KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
+   - the milestone 2 rows of [How .NET types fit](#how-net-types-fit): `IDisposable` values as owned values with
+     KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
    - samples: pattern #6 and the full Router/Frame;
    - the terminal port, `spike/CellBuffer.Keen`, with its tests and benchmarks.
 3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.keen` benchmark):
@@ -149,8 +144,8 @@ core library or struct closures and wait for milestone 3.
 
 ## Not in milestone 2
 
-Struct closures and LINQ-style iterators (milestone 3), owned collections beyond arrays (milestone 3), `KString` and
-scope-routed interpolation (milestone 3), `shared class`, aliasing-XOR-mutability and disjoint-borrow checks beyond
+Struct closures and LINQ-style iterators (milestone 3), owned collections beyond arrays (milestone 3), `in string`
+borrows (milestone 3), `shared class`, aliasing-XOR-mutability and disjoint-borrow checks beyond
 what Patina does today, owned classes from an `ObjectPool` outside an arena scope, and IDE support (milestone 5).
 
 ## Phase 1 as built
