@@ -25,6 +25,11 @@ internal sealed partial class Lowerer
     private const string InitName = "__KeenInit";
     private const string NewName = "__KeenNew";
 
+    /// <summary>The debug check (<see cref="KeenCompileOptions.ArenaChecks"/>): the field, the setter, and the checking accessor.</summary>
+    private const string GenerationField = "__keenGeneration";
+    private const string StampName = "__KeenStamp";
+    private const string LiveName = "__KeenLive";
+
     /// <summary>Loop statements, and the block allocators hoisted out of the loops inside them to just before them.</summary>
     private readonly Dictionary<StatementSyntax, List<LocalDeclarationStatementSyntax>> _hoistTargets = new();
 
@@ -360,6 +365,29 @@ internal sealed partial class Lowerer
         members.Add(ParseMemberDeclaration(
             nl + indent + "static " + full + " global::KeenSharp.IArenaObject<" + full + ">.CreateForArena() => new(default(global::KeenSharp.ArenaObjectTag));" + nl)!);
 
+        if (_arenaChecks)
+        {
+            // The debug check: the arena's generation when it handed the object out, checked at every member access.
+            var name = node.Identifier.ValueText;
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "/// <summary>The generation of the arena this object came from (the debug check, written by the Keen# compiler).</summary>" + nl +
+                indent + "private global::KeenSharp.ArenaGeneration " + GenerationField + ";" + nl)!);
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "private " + full + " " + StampName + "(global::KeenSharp.ArenaGeneration generation)" + nl +
+                indent + "{" + nl +
+                indent + "    this." + GenerationField + " = generation;" + nl +
+                indent + "    return this;" + nl +
+                indent + "}" + nl)!);
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "/// <summary><paramref name=\"value\"/>, after checking that its arena hasn't been reset or disposed since it was handed out (the debug check, written by the Keen# compiler).</summary>" + nl +
+                indent + "[return: global::System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(value))]" + nl +
+                indent + "internal static " + full + "? " + LiveName + "([global::Patina.Borrowed] " + full + "? value)" + nl +
+                indent + "{" + nl +
+                indent + "    value?." + GenerationField + ".ThrowIfStale(\"" + name + "\");" + nl +
+                indent + "    return value;" + nl +
+                indent + "}" + nl)!);
+        }
+
         var constructors = node.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList();
         if (constructors.Count == 0)
         {
@@ -456,7 +484,9 @@ internal sealed partial class Lowerer
             indent + access + " static " + unsafeModifier + full + " " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
                 + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
             indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.ObjectAllocatorInterface + nl +
-            indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()." + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
+            indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()."
+                + (_arenaChecks ? StampName + "(" + Allocators.HiddenParameter + ".Generation)." : string.Empty)
+                + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
     }
 
     /// <summary>

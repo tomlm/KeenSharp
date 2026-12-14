@@ -31,6 +31,8 @@ internal static class Program
           --define <symbols>       Preprocessor symbols, separated by ';' or ',' (repeatable).
           --nullable <setting>     enable, disable, warnings or annotations (default: enable).
           --unsafe                 Allow unsafe code.
+          --arena-checks           Write the debug check on arena objects (a generation per object, checked at
+                                   each member access; KeenSharpArenaChecks, on in Debug builds).
           @<file>                  Read more arguments from a file, one per line.
           -h, --help               Show this help.
         """;
@@ -69,6 +71,7 @@ internal static class Program
         var langVersion = LanguageVersion.Latest;
         var nullable = NullableContextOptions.Enable;
         var allowUnsafe = false;
+        var arenaChecks = false;
 
         for (var i = 1; i < args.Count; i++)
         {
@@ -117,6 +120,9 @@ internal static class Program
                 case "--unsafe":
                     allowUnsafe = true;
                     break;
+                case "--arena-checks":
+                    arenaChecks = true;
+                    break;
                 default:
                     if (arg.StartsWith('-'))
                     {
@@ -142,6 +148,7 @@ internal static class Program
         var parseOptions = new CSharpParseOptions(langVersion, preprocessorSymbols: defines);
         var options = new KeenCompileOptions
         {
+            ArenaChecks = arenaChecks,
             ParseOptions = parseOptions,
             CompilationOptions = new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable, allowUnsafe: allowUnsafe),

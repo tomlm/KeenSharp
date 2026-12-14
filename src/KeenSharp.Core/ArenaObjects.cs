@@ -37,6 +37,12 @@ public interface IObjectAllocator
     [return: Patina.RegionOf]
     T NewObject<T>()
         where T : class, IArenaObject<T>;
+
+    /// <summary>
+    /// The allocator's current generation, which moves on whenever it releases what it handed out: the debug-build check
+    /// on arena objects (<see cref="ArenaGeneration"/>) records it in each object.
+    /// </summary>
+    ArenaGeneration Generation { get; }
 }
 
 /// <summary>

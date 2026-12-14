@@ -57,6 +57,23 @@ internal sealed partial class Lowerer
             }
         }
 
+        if (_arenaChecks)
+        {
+            // The debug check: each struct follows a header with its arena's generation (Allocator.NewWithGeneration).
+            var full = FullName(symbol);
+            var nl = _newLine;
+            members.Add(MapTo(ParseMemberDeclaration(
+                nl + indent + "/// <summary><paramref name=\"value\"/>, after checking that its arena hasn't been reset or disposed since it was handed out (the debug check, written by the Keen# compiler).</summary>" + nl +
+                indent + "internal static " + full + "* " + LiveName + "([global::Patina.Borrowed] " + full + "* value)" + nl +
+                indent + "{" + nl +
+                indent + "    if (value != null)" + nl +
+                indent + "    {" + nl +
+                indent + "        global::KeenSharp.Native.Allocator.GenerationOf(value).ThrowIfStale(\"" + node.Identifier.ValueText + "\");" + nl +
+                indent + "    }" + nl + nl +
+                indent + "    return value;" + nl +
+                indent + "}" + nl)!, line, column));
+        }
+
         var constructors = node.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList();
         if (constructors.Count == 0)
         {
@@ -158,7 +175,7 @@ internal sealed partial class Lowerer
                 + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
             indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.NativeAllocatorInterface + nl +
             indent + "{" + nl +
-            indent + "    var __keenThis = global::KeenSharp.Native.Allocator.New<" + full + ", " + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenParameter + ");" + nl +
+            indent + "    var __keenThis = global::KeenSharp.Native.Allocator." + (_arenaChecks ? "NewWithGeneration" : "New") + "<" + full + ", " + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenParameter + ");" + nl +
             indent + "    __keenThis->" + InitName + "(" + string.Join(", ", arguments) + ");" + nl +
             indent + "    return __keenThis;" + nl +
             indent + "}" + nl)!;
@@ -246,18 +263,63 @@ internal sealed partial class Lowerer
             && _facts.IsNativeClass(type)
             && _model.GetSymbolInfo(expression).Symbol is not ITypeSymbol;
 
-    /// <summary><c>p.M</c> on a handle becomes <c>p-&gt;M</c>.</summary>
+    /// <summary>
+    /// <c>p.M</c> on a handle becomes <c>p-&gt;M</c>. With the debug check on, a member access through a reference to an
+    /// arena object (managed or native, not <c>this</c>) first checks it: <c>C.__KeenLive(p).M</c>.
+    /// </summary>
     public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
     {
         if (!node.IsKind(SyntaxKind.SimpleMemberAccessExpression) || !IsHandle(node.Expression))
         {
-            return base.VisitMemberAccessExpression(node);
+            var visited = base.VisitMemberAccessExpression(node);
+            return visited is MemberAccessExpressionSyntax access && IsCheckedReference(node.Expression, out var arenaClass)
+                ? access.WithExpression(Live(arenaClass, node.Expression, access.Expression))
+                : visited;
         }
 
         var expression = (ExpressionSyntax)Visit(node.Expression)!;
+        if (IsCheckedReference(node.Expression, out var nativeClass))
+        {
+            expression = Live(nativeClass, node.Expression, expression);
+        }
+
         var dot = VisitToken(node.OperatorToken);
         var arrow = Token(dot.LeadingTrivia, SyntaxKind.MinusGreaterThanToken, dot.TrailingTrivia).WithAdditionalAnnotations(dot.GetAnnotations(LineAnnotationKind));
         return MemberAccessExpression(SyntaxKind.PointerMemberAccessExpression, expression, arrow, (SimpleNameSyntax)Visit(node.Name)!);
+    }
+
+    /// <summary>
+    /// With the debug check on, whether <paramref name="expression"/> is a reference to an arena object (a managed arena
+    /// class or a native handle) whose member access should check it: not <c>this</c>, <c>base</c>, a type name, or
+    /// inside <c>nameof</c>.
+    /// </summary>
+    private bool IsCheckedReference(ExpressionSyntax expression, out INamedTypeSymbol arenaClass)
+    {
+        arenaClass = null!;
+        if (!_arenaChecks
+            || expression is ThisExpressionSyntax or BaseExpressionSyntax
+            || _model.GetTypeInfo(expression).Type is not INamedTypeSymbol type
+            || !_facts.IsArenaClass(type)
+            || _model.GetSymbolInfo(expression).Symbol is ITypeSymbol or INamespaceSymbol
+            || expression.Ancestors().Any(a => a is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } }))
+        {
+            return false;
+        }
+
+        arenaClass = type;
+        return true;
+    }
+
+    /// <summary><c>global::N.C.__KeenLive(visited)</c>: the debug check on an arena-object reference.</summary>
+    private ExpressionSyntax Live(INamedTypeSymbol arenaClass, ExpressionSyntax original, ExpressionSyntax visited)
+    {
+        var call = InvocationExpression(
+            MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, ParseTypeName(FullName(arenaClass)), IdentifierName(LiveName)),
+            ArgumentList(SingletonSeparatedList(Argument(visited.WithoutTrivia()))));
+
+        // In an interpolation hole, 'global::' would read as a format specifier: parenthesize.
+        ExpressionSyntax result = original.Ancestors().Any(a => a is InterpolationSyntax) ? ParenthesizedExpression(call) : call;
+        return MapLike(result, original).WithTriviaFrom(visited);
     }
 
     /// <summary><c>p!</c> on a handle is just <c>p</c>: a pointer has no nullable annotation.</summary>

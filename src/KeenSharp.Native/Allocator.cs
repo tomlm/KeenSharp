@@ -34,6 +34,31 @@ public static unsafe class Allocator
         => (T*)allocator.Allocate((nuint)sizeof(T), AlignOf<T>());
 
     /// <summary>
+    /// <see cref="New{T, TAlloc}"/> for the debug-build arena check: the block starts with a header holding the arena's
+    /// <see cref="ArenaGeneration"/> (the default value for an allocator other than a <see cref="NativeArena"/>), and the
+    /// struct follows it. <see cref="GenerationOf{T}"/> reads it back. Only Debug builds of Keen# code allocate this way.
+    /// </summary>
+    [return: Patina.RegionOf(nameof(allocator))]
+    public static T* NewWithGeneration<T, TAlloc>(ref TAlloc allocator)
+        where T : unmanaged
+        where TAlloc : IAllocator
+    {
+        var alignment = AlignOf<T>() > (nuint)sizeof(ArenaGeneration) ? AlignOf<T>() : (nuint)sizeof(ArenaGeneration);
+        var header = alignment;   // sizeof(ArenaGeneration) is 8, a power of two, so the header keeps T aligned
+        var value = (T*)((byte*)allocator.Allocate(header + (nuint)sizeof(T), alignment) + header);
+        ((ArenaGeneration*)value)[-1] = typeof(TAlloc) == typeof(NativeArena)
+            ? ((NativeArena*)Unsafe.AsPointer(ref allocator))->Generation   // a no-op cast once the JIT specializes TAlloc
+            : default;
+        return value;
+    }
+
+    /// <summary>The generation a struct from <see cref="NewWithGeneration{T, TAlloc}"/> was allocated in.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ArenaGeneration GenerationOf<T>([Patina.Borrowed] T* value)
+        where T : unmanaged
+        => ((ArenaGeneration*)value)[-1];
+
+    /// <summary>
     /// Frees a value from <see cref="New{T, TAlloc}"/>. Null is ignored; for an allocator that doesn't free
     /// individually (an <see cref="NativeArena"/>) this does nothing and the memory goes back with the allocator.
     /// </summary>

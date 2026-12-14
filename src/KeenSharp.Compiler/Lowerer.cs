@@ -45,11 +45,15 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     private readonly List<Diagnostic> _diagnostics;
     private readonly string _newLine;
 
+    /// <summary>Write the debug generation check on arena objects (<see cref="KeenCompileOptions.ArenaChecks"/>).</summary>
+    private readonly bool _arenaChecks;
+
     /// <summary>Owned locals and parameters whose drop this lowering wrote.</summary>
     private readonly HashSet<ISymbol> _managed = new(SymbolEqualityComparer.Default);
 
-    public Lowerer(SemanticModel model, OwnershipFacts facts, DesugarResult source, List<Diagnostic> diagnostics)
+    public Lowerer(SemanticModel model, OwnershipFacts facts, DesugarResult source, List<Diagnostic> diagnostics, bool arenaChecks = false)
     {
+        _arenaChecks = arenaChecks;
         _model = model;
         _tree = model.SyntaxTree;
         _facts = facts;

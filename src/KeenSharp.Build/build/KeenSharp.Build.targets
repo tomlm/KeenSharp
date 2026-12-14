@@ -58,6 +58,11 @@
     Properties:
       EnableDefaultKeenCompileItems=false   don't include **/*.ks automatically; list KeenCompile items yourself.
       KeenSharpCompilerPath                 path to keensharp.dll (defaults to the package's tools folder).
+      KeenSharpArenaChecks                  the debug check on arena objects: each arena object records its arena's
+                                            generation, and every member access through a reference to one throws
+                                            StaleArenaObjectException after the arena was reset or disposed. Defaults to
+                                            true in the Debug configuration and false otherwise; Release code has no
+                                            extra field, header or check. Set false to turn it off in Debug.
 
     keensharp gets the project's references (@(ReferencePath)), its other Compile items, LangVersion, DefineConstants,
     Nullable and AllowUnsafeBlocks. Keen# errors (KEEN0xx) print in MSBuild's canonical format at .ks locations and
@@ -65,6 +70,8 @@
   -->
   <PropertyGroup>
     <KeenSharpCompilerPath Condition="'$(KeenSharpCompilerPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp.dll</KeenSharpCompilerPath>
+    <KeenSharpArenaChecks Condition="'$(KeenSharpArenaChecks)' == '' and '$(Configuration)' == 'Debug'">true</KeenSharpArenaChecks>
+    <KeenSharpArenaChecks Condition="'$(KeenSharpArenaChecks)' == ''">false</KeenSharpArenaChecks>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(EnableDefaultItems)' != 'false' and '$(EnableDefaultKeenCompileItems)' != 'false'">
@@ -92,6 +99,7 @@
       <_KeenSharpArgs Include="--define;$(DefineConstants.Replace(';', ','))" Condition="'$(DefineConstants)' != ''" />
       <_KeenSharpArgs Include="--nullable;$(Nullable)" Condition="'$(Nullable)' != ''" />
       <_KeenSharpArgs Include="--unsafe" Condition="'$(AllowUnsafeBlocks)' == 'true'" />
+      <_KeenSharpArgs Include="--arena-checks" Condition="'$(KeenSharpArenaChecks)' == 'true'" />
       <_KeenSharpArgs Include="@(KeenCompile->'%(FullPath)')" />
     </ItemGroup>
 

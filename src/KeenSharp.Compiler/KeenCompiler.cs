@@ -40,6 +40,14 @@ public sealed class KeenCompileOptions
     /// <summary>Language version and preprocessor symbols.</summary>
     public CSharpParseOptions ParseOptions { get; set; } = new(LanguageVersion.Latest);
 
+    /// <summary>
+    /// Write the debug check on arena objects: each arena class gets an <c>ArenaGeneration</c> field (each native class a
+    /// header word), set when an arena hands the object out, and every member access through a reference to one checks
+    /// that the arena hasn't been reset or disposed since (<c>StaleArenaObjectException</c>). The build turns it on for
+    /// Debug (<c>KeenSharpArenaChecks</c>); off, the lowered code has no field, header or check.
+    /// </summary>
+    public bool ArenaChecks { get; set; }
+
     /// <summary>Options for the binding compilation (nullable context, unsafe code).</summary>
     public CSharpCompilationOptions CompilationOptions { get; set; } = new(
         OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable, allowUnsafe: true);
@@ -103,7 +111,7 @@ public static class KeenCompiler
         {
             var tree = keenTrees[i];
             var source = desugared[i];
-            var lowerer = new Lowerer(binding.GetSemanticModel(tree), facts, source, diagnostics);
+            var lowerer = new Lowerer(binding.GetSemanticModel(tree), facts, source, diagnostics, options.ArenaChecks);
             var root = (CompilationUnitSyntax)lowerer.Visit(tree.GetRoot())!;
             var newLine = source.Text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             var text = Header(source.Path, newLine) + LineDirectiveWriter.Write(root, source.Path, newLine);
