@@ -1,18 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Keen#'s core library, usable from plain C# today: the native allocators (Pool<T>, Lease<T>, Arena). Later the rest
-    of the system types the language builds on (owned collections, Utf8String, StringBuilder, Result<T, E>).
+    Keen#'s core library, usable from plain C# today: the managed default backing, Pool<T>/Lease<T> over
+    ArrayPool<T> and a bump Arena over pooled byte chunks, plus DebugGuards. Later the rest of the system types the
+    language builds on (owned collections, Utf8String, StringBuilder, Result<T, E>). The native allocators are in the
+    optional KeenSharp.Native.
 
-    The library is itself NoGC: [assembly: NoGC], strict Patina, and the IL verifier after every build.
+    The library is itself at the default level: [assembly: PooledGC], strict Patina, and the IL verifier after every
+    build.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>KeenSharp</RootNamespace>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
+    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
   </PropertyGroup>
 
   <ItemGroup>

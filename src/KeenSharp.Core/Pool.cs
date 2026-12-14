@@ -1,0 +1,327 @@
+using System;
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Patina;
+
+namespace KeenSharp;
+
+/// <summary>
+/// A bounded pool of fixed-length <typeparamref name="T"/> buffers, backed by .NET's <see cref="ArrayPool{T}"/>.
+/// <see cref="New"/> hands out a buffer as a <see cref="Lease{T}"/>, and disposing the lease returns it. This is Keen#'s
+/// default backing: after warm-up, taking and returning leases makes no GC allocations.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>Backing.</b> Each pool rents from a private <see cref="ArrayPool{T}.Create(int, int)"/> instance sized to it
+/// (arrays up to <see cref="SlotLength"/> elements, <see cref="Capacity"/> arrays per size), not from
+/// <see cref="ArrayPool{T}.Shared"/>. The private pool keeps every array returned to it, so a steady state with up to
+/// <see cref="Capacity"/> leases out never allocates, however large the capacity; the shared pool keeps only a few
+/// arrays per size and core, and would drop the rest. A private pool also keeps a bug elsewhere in the process (a
+/// double return to the shared pool) from handing one of these arrays to a stranger. The price is the private pool's
+/// bookkeeping, created once with the pool: one array of <see cref="Capacity"/> references per power-of-two size from
+/// 16 up to <see cref="SlotLength"/>.
+/// </para>
+/// <para>
+/// <b>Ownership.</b> The pool is an owned value. Disposing it releases its arrays to the GC, so every lease should be
+/// returned first; with debug guards on, disposing a pool with leases out throws. A lease returned after its pool is
+/// disposed is dropped rather than pooled. Copying the struct shares the pool (it holds a reference), but pass it by
+/// <c>ref</c> or move it anyway: Patina reports copies (PAT010).
+/// </para>
+/// <para>
+/// Not thread-safe: create and dispose leases on one thread, or synchronize around the pool.
+/// </para>
+/// <para>
+/// Unlike KeenSharp.Native's <c>NativePool&lt;T&gt;</c>, <typeparamref name="T"/> may be any type, and a lease's
+/// <see cref="Lease{T}.Memory"/> works with <see cref="Memory{T}"/>-based APIs directly. The arrays live on the GC heap,
+/// so the verifier rejects this pool in a <c>[assembly: NoGC]</c> assembly (KS006).
+/// </para>
+/// </remarks>
+/// <typeparam name="T">The element type of a buffer.</typeparam>
+[Owned]
+public struct Pool<T> : IDisposable
+{
+    private PoolState<T>? _state;
+
+    /// <summary>Creates a pool of up to <paramref name="capacity"/> buffers, each <paramref name="slotLength"/> elements long.</summary>
+    /// <param name="capacity">The most leases that can be out at once.</param>
+    /// <param name="slotLength">The elements in each buffer: 1 for one value, or a buffer size such as 4096.</param>
+    [AllowGC("pool setup: the bookkeeping arrays and the private ArrayPool, created once per pool")]
+    public Pool(int capacity, int slotLength = 1)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotLength);
+        _state = new PoolState<T>(capacity, slotLength);
+    }
+
+    /// <summary>Whether the pool can hand out leases (false for a default or disposed pool).</summary>
+    public readonly bool IsAllocated => _state is { Disposed: false };
+
+    /// <summary>The most leases that can be out at once.</summary>
+    public readonly int Capacity => IsAllocated ? _state!.Capacity : 0;
+
+    /// <summary>The elements in each buffer.</summary>
+    public readonly int SlotLength => IsAllocated ? _state!.SlotLength : 0;
+
+    /// <summary>The leases currently out.</summary>
+    public readonly int InUse => IsAllocated ? _state!.Capacity - _state.FreeCount : 0;
+
+    /// <summary>The leases that can still be taken.</summary>
+    public readonly int Available => IsAllocated ? _state!.FreeCount : 0;
+
+    /// <summary>Takes a buffer, zeroed, as a lease. Throws when <see cref="Capacity"/> leases are out; use <see cref="TryNew"/> to handle that.</summary>
+    /// <exception cref="InvalidOperationException">Every lease is in use.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    // AllocatedFrom: the lease is owned, and Patina reports it outliving this pool (PAT025).
+    [return: AllocatedFrom]
+    public readonly Lease<T> New()
+    {
+        if (!TryNew(out var lease))
+        {
+            ThrowExhausted(Capacity);
+        }
+
+        return lease;
+    }
+
+    /// <summary>Takes a buffer, zeroed, as a lease, or returns false when <see cref="Capacity"/> leases are out.</summary>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    public readonly bool TryNew([OwnsWhen(true)] out Lease<T> lease)
+    {
+        var state = _state;
+        if (state is null || state.Disposed)
+        {
+            ThrowDisposed();
+        }
+
+        return state.TryTake(out lease);
+    }
+
+    /// <summary>
+    /// Releases the pool's arrays to the GC. Every lease should already be returned: with debug guards on, disposing a
+    /// pool with leases out throws. Safe to call twice, and through a copy.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Debug guards are on and leases are still out.</exception>
+    public void Dispose()
+    {
+        var state = _state;
+        _state = null;
+        if (state is null || state.Disposed)
+        {
+            return;
+        }
+
+        var outstanding = state.Capacity - state.FreeCount;
+        state.Disposed = true;
+        if (outstanding != 0 && DebugGuards.IsEnabled)
+        {
+            ThrowLeasesOutstanding(outstanding);
+        }
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(Pool<T>));
+
+    // Panics: formatting the message allocates, which is fine on the way out.
+    [AllowGC("panic message")]
+    [DoesNotReturn]
+    private static void ThrowExhausted(int capacity)
+        => throw new InvalidOperationException($"All {capacity} leases of the Pool<{typeof(T).Name}> are in use.");
+
+    [AllowGC("panic message")]
+    private static void ThrowLeasesOutstanding(int outstanding)
+        => throw new InvalidOperationException(
+            $"A Pool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
+}
+
+/// <summary>
+/// A buffer taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New"/>. It remembers its pool, so disposing it
+/// returns the buffer wherever the lease has been moved to. Returning a buffer twice, through a copy of the lease,
+/// throws.
+/// </summary>
+/// <remarks>
+/// <para>
+/// An owned value: dispose it exactly once, and move it with <c>Own.Move</c> rather than copying it. It must not
+/// outlive its pool.
+/// </para>
+/// <para>
+/// <b>Double returns.</b> Every buffer the pool hands out takes a numbered slot, and each slot counts how many times it
+/// has been returned. A lease carries the slot and the count it was taken at; returning it checks the count and bumps
+/// it. A copy of a lease that was already returned holds a stale count, so its return throws instead of giving the
+/// array back to <see cref="ArrayPool{T}"/> a second time (which would later hand one array to two renters). The check
+/// is two integer reads and a write, always on, and allocates nothing.
+/// </para>
+/// </remarks>
+/// <typeparam name="T">The element type of the buffer.</typeparam>
+[Owned]
+public struct Lease<T> : IDisposable
+{
+    // Borrowed: the pool owns its state; a lease points back at it to return its buffer.
+    private PoolState<T>? _pool;
+
+    [Owns]
+    private T[]? _array;
+
+    private int _length;
+    private int _slot;
+    private int _generation;
+
+    internal Lease(PoolState<T> pool, [Owns] T[] array, int length, int slot, int generation)
+    {
+        _pool = pool;
+        _array = array;
+        _length = length;
+        _slot = slot;
+        _generation = generation;
+    }
+
+    /// <summary>Whether the lease holds a buffer (false for a default or returned lease).</summary>
+    public readonly bool IsAllocated => _pool is not null;
+
+    /// <summary>The elements in the buffer: the pool's slot length (the rented array may be longer).</summary>
+    public readonly int Length => _length;
+
+    /// <summary>The buffer's elements, borrowed for as long as the lease is held.</summary>
+    public readonly Span<T> Span => new(_array, 0, _length);
+
+    /// <summary>
+    /// The buffer as <see cref="Memory{T}"/>, for <see cref="Memory{T}"/>-based APIs (<c>Stream.ReadAsync</c>, sockets,
+    /// pipelines) with no wrapper. Borrowed like <see cref="Span"/>: await the operation, then return the lease.
+    /// </summary>
+    public readonly Memory<T> Memory => new(_array, 0, _length);
+
+    /// <summary>The buffer's first element: the value, for a pool of single values.</summary>
+    /// <exception cref="InvalidOperationException">The lease holds no buffer.</exception>
+    public readonly ref T Value
+    {
+        get
+        {
+            if (_array is null)
+            {
+                ThrowNotAllocated();
+            }
+
+            return ref MemoryMarshal.GetArrayDataReference(_array);
+        }
+    }
+
+    /// <summary>An element of the buffer.</summary>
+    public readonly ref T this[int index] => ref Span[index];
+
+    /// <summary>Returns the buffer to its pool. Safe to call twice on the same lease; a copy returning it again throws.</summary>
+    /// <exception cref="InvalidOperationException">The buffer was already returned through a copy of this lease.</exception>
+    public void Dispose()
+    {
+        var pool = _pool;
+        var array = _array;
+        if (pool is null || array is null)
+        {
+            return;
+        }
+
+        _pool = null;
+        _array = null;
+        _length = 0;
+        pool.Return(_slot, _generation, array);
+    }
+
+    [DoesNotReturn]
+    private static void ThrowNotAllocated() => throw new InvalidOperationException("The lease holds no buffer.");
+}
+
+/// <summary>
+/// A pool's bookkeeping: the private <see cref="ArrayPool{T}"/>, a stack of free slot numbers, and a return count per
+/// slot that catches a double return however it happens.
+/// </summary>
+internal sealed class PoolState<T>
+{
+    private readonly ArrayPool<T> _arrays;
+    private readonly int[] _freeStack;
+    private readonly int[] _generations;
+
+    [AllowGC("pool setup: the bookkeeping arrays and the private ArrayPool, created once per pool")]
+    public PoolState(int capacity, int slotLength)
+    {
+        Capacity = capacity;
+        SlotLength = slotLength;
+        _arrays = ArrayPool<T>.Create(maxArrayLength: slotLength, maxArraysPerBucket: capacity);
+        _freeStack = new int[capacity];
+        _generations = new int[capacity];
+        FreeCount = capacity;
+
+        // Lowest slot on top, so slots are handed out in order.
+        for (var i = 0; i < capacity; i++)
+        {
+            _freeStack[i] = capacity - 1 - i;
+        }
+    }
+
+    public int Capacity { get; }
+
+    public int SlotLength { get; }
+
+    public int FreeCount { get; private set; }
+
+    public bool Disposed { get; set; }
+
+    public bool TryTake([OwnsWhen(true)] out Lease<T> lease)
+    {
+        if (FreeCount == 0)
+        {
+            lease = default;
+            return false;
+        }
+
+        var slot = _freeStack[--FreeCount];
+        var array = _arrays.Rent(SlotLength);
+        Array.Clear(array, 0, SlotLength);
+        lease = new Lease<T>(this, array, SlotLength, slot, _generations[slot]);
+        return true;
+    }
+
+    public void Return(int slot, int generation, [Owns] T[] array)
+    {
+        if (_generations[slot] != generation)
+        {
+            ThrowDoubleReturn();
+        }
+
+        _generations[slot] = generation + 1;
+        _freeStack[FreeCount++] = slot;
+        if (DebugGuards.IsEnabled)
+        {
+            Poison(array);
+        }
+
+        if (Disposed)
+        {
+            // The pool is gone: let the GC have the array rather than pooling it.
+            Own.Forget(array);
+            return;
+        }
+
+        _arrays.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+    }
+
+    /// <summary>Fills a returned buffer with <see cref="DebugGuards.PoisonByte"/>, so a stale read shows up as garbage.</summary>
+    private static void Poison(T[] array)
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        {
+            // Bytes can't be written over references; clearing drops them instead.
+            Array.Clear(array);
+            return;
+        }
+
+        MemoryMarshal.CreateSpan(
+                ref Unsafe.As<T, byte>(ref MemoryMarshal.GetArrayDataReference(array)),
+                checked(array.Length * Unsafe.SizeOf<T>()))
+            .Fill(DebugGuards.PoisonByte);
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDoubleReturn()
+        => throw new InvalidOperationException(
+            "A pooled buffer was returned twice. A copy of a lease was disposed after the original (see Patina rule PAT010).");
+}
