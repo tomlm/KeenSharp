@@ -383,4 +383,30 @@ public class RegionTests
         Assert.Contains("static void Each(List<TreeNode> nodes, [global::Patina.Borrowed] Action<TreeNode> action)", text);
         Assert.Contains("static void Later(Action action)", text);
     }
+
+    [Fact]
+    public async Task Arena_Objects_Are_Shared_Freely_And_Move_Is_Allowed_But_Not_Required()
+    {
+        var source = Prelude + """
+            static class T
+            {
+                static int Look(TreeNode node) => node.ItemCheck();
+
+                public static int Run()
+                {
+                    using new Arena();
+                    var a = TreeNode.BottomUpTree(2);
+                    var b = a;                                       // a copy: both share the object
+                    var c = move a;                                  // allowed, not required
+                    var total = Look(move b) + Look(c);
+                    var parent = new TreeNode(c, c);                 // the same child twice: no double drop
+                    return total + a.ItemCheck() + b.ItemCheck() + parent.ItemCheck();   // no use-after-move
+                }
+            }
+            """;
+        var (built, diagnostics) = await CheckAsync(source);
+        Assert.Empty(diagnostics);
+        Assert.Empty(Keen.Lower(source).Diagnostics);
+        Assert.Equal(7 * 4 + 15, (int)Keen.Run(built, "T", "Run")!);
+    }
 }
