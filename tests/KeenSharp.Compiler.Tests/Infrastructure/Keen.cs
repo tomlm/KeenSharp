@@ -16,13 +16,13 @@ using Patina;
 namespace KeenSharp.Compiler.Tests.Infrastructure;
 
 /// <summary>
-/// Runs <c>.keen</c> text through the Keen# compiler and then through Roslyn, in memory, the way the build does:
+/// Runs <c>.ks</c> text through the Keen# compiler and then through Roslyn, in memory, the way the build does:
 /// lowered files plus the project's C# files, the same references, Patina strict over the result.
 /// </summary>
 internal static class Keen
 {
-    /// <summary>The path test <c>.keen</c> files get; <c>#line</c> directives and diagnostics use it.</summary>
-    public const string FileName = "Test.keen";
+    /// <summary>The path test <c>.ks</c> files get; <c>#line</c> directives and diagnostics use it.</summary>
+    public const string FileName = "Test.ks";
 
     public static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 
@@ -38,7 +38,7 @@ internal static class Keen
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
         .ToArray();
 
-    /// <summary>Lowers one <c>.keen</c> file (with optional C# files alongside).</summary>
+    /// <summary>Lowers one <c>.ks</c> file (with optional C# files alongside).</summary>
     public static KeenCompileResult Lower(string keen, params string[] csharp)
         => Lower([new KeenSource(FileName, keen)], csharp);
 
@@ -58,7 +58,7 @@ internal static class Keen
         return KeenCompiler.Compile(keen, options);
     }
 
-    /// <summary>The lowered text of a single <c>.keen</c> file, asserting there were no Keen# errors.</summary>
+    /// <summary>The lowered text of a single <c>.ks</c> file, asserting there were no Keen# errors.</summary>
     public static string LowerText(string keen, params string[] csharp)
     {
         var result = Lower(keen, csharp);
@@ -98,7 +98,7 @@ internal static class Keen
         return [.. diagnostics.Where(d => d.Severity != DiagnosticSeverity.Hidden && d.Severity != DiagnosticSeverity.Info)];
     }
 
-    /// <summary>"PAT002 Test.keen:12" for each diagnostic, using the mapped (<c>#line</c>) location.</summary>
+    /// <summary>"PAT002 Test.ks:12" for each diagnostic, using the mapped (<c>#line</c>) location.</summary>
     public static string[] Describe(IEnumerable<Diagnostic> diagnostics)
         => [.. diagnostics.Select(d =>
         {
@@ -201,7 +201,7 @@ internal static class Keen
     }
 }
 
-/// <summary>A lowered and compiled <c>.keen</c> program.</summary>
+/// <summary>A lowered and compiled <c>.ks</c> program.</summary>
 internal sealed record Built(KeenCompileResult Keen, CSharpCompilation Compilation)
 {
     public string Text => Keen.Outputs[0].Text;

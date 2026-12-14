@@ -349,7 +349,7 @@ internal sealed class NativePooledBuffer : IBufferUnderTest, IPooledBuffer
     public void Dispose() => _terminal.Dispose();
 }
 
-/// <summary>The Keen# port of the pooled terminal (spike/CellBuffer.Keen, compiled from KeenTerminal.keen).</summary>
+/// <summary>The Keen# port of the pooled terminal (spike/CellBuffer.Keen, compiled from KeenTerminal.ks).</summary>
 internal sealed class KeenBuffer : IBufferUnderTest, IPooledBuffer
 {
     private CellBuffer.Keen.KeenTerminal _terminal;

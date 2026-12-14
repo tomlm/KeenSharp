@@ -5,12 +5,12 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace KeenSharp.Compiler;
 
 /// <summary>
-/// Prints a lowered tree with classic <c>#line N "file.keen"</c> directives, so the compiler, Patina and the debugger
-/// see each line of generated code at the <c>.keen</c> line it came from.
+/// Prints a lowered tree with classic <c>#line N "file.ks"</c> directives, so the compiler, Patina and the debugger
+/// see each line of generated code at the <c>.ks</c> line it came from.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every token copied from the source carries its <c>.keen</c> line and column (<see cref="Lowerer.LineAnnotationKind"/>).
+/// Every token copied from the source carries its <c>.ks</c> line and column (<see cref="Lowerer.LineAnnotationKind"/>).
 /// The writer tracks what the last directive maps the current line to, and writes a new directive only when a token
 /// would otherwise land on the wrong line. When the token isn't at the start of a line, the writer breaks the line
 /// first and pads the token to its original column, so diagnostics keep their columns too.
@@ -41,7 +41,7 @@ internal static class LineDirectiveWriter
         private bool _mapped;         // a '#line N' is in effect
         private bool _hidden;         // '#line hidden' is in effect
         private int _directiveLine;   // the generated line right after the last '#line N'
-        private int _mappedLine;      // the .keen line that '#line N' maps it to
+        private int _mappedLine;      // the .ks line that '#line N' maps it to
 
         public void WriteToken(SyntaxToken token)
         {

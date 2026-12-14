@@ -20,7 +20,7 @@ namespace KeenSharp.Compiler;
 ///   <c>using var __keenAlloc0 = new Pool&lt;T&gt;(...);</c>; the named form is already a C# using declaration.</item>
 ///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>.</item>
 /// </list>
-/// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.keen</c> source.
+/// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.ks</c> source.
 /// </summary>
 /// <remarks>
 /// <c>move</c> and <c>take</c> are contextual: either is a keyword only when an identifier or <c>this</c> follows it.
@@ -60,8 +60,8 @@ public static class Desugarer
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
     private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
 
-    /// <summary>Desugars one <c>.keen</c> file.</summary>
-    /// <param name="text">The <c>.keen</c> source.</param>
+    /// <summary>Desugars one <c>.ks</c> file.</summary>
+    /// <param name="text">The <c>.ks</c> source.</param>
     /// <param name="path">The file's path, used in diagnostics.</param>
     /// <param name="options">Parse options: language version and preprocessor symbols.</param>
     public static DesugarResult Desugar(string text, string path = "", CSharpParseOptions? options = null)
@@ -474,7 +474,7 @@ public static class Desugarer
 /// <summary>A replacement of <see cref="Span"/> in the original text by <see cref="NewText"/>.</summary>
 public readonly record struct TextEdit(TextSpan Span, string NewText);
 
-/// <summary>The desugared text of one <c>.keen</c> file, and the way back to the original positions.</summary>
+/// <summary>The desugared text of one <c>.ks</c> file, and the way back to the original positions.</summary>
 public sealed class DesugarResult
 {
     private readonly IReadOnlyList<TextEdit> _edits;
@@ -488,10 +488,10 @@ public sealed class DesugarResult
         Diagnostics = diagnostics;
     }
 
-    /// <summary>The <c>.keen</c> file's path.</summary>
+    /// <summary>The <c>.ks</c> file's path.</summary>
     public string Path { get; }
 
-    /// <summary>The <c>.keen</c> source.</summary>
+    /// <summary>The <c>.ks</c> source.</summary>
     public SourceText Original { get; }
 
     /// <summary>The desugared C#: the same lines as the source, with Keen# forms replaced.</summary>
@@ -500,7 +500,7 @@ public sealed class DesugarResult
     /// <summary>KEEN001 errors found while desugaring.</summary>
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
 
-    /// <summary>The position in the <c>.keen</c> source that a position in <see cref="Text"/> came from.</summary>
+    /// <summary>The position in the <c>.ks</c> source that a position in <see cref="Text"/> came from.</summary>
     public int ToOriginal(int position)
     {
         var delta = 0;
@@ -523,7 +523,7 @@ public sealed class DesugarResult
         return Math.Clamp(position - delta, 0, Original.Length);
     }
 
-    /// <summary>The <c>.keen</c> location of a span of <see cref="Text"/>.</summary>
+    /// <summary>The <c>.ks</c> location of a span of <see cref="Text"/>.</summary>
     public Location ToOriginalLocation(TextSpan span)
     {
         var start = ToOriginal(span.Start);

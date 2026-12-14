@@ -7,7 +7,7 @@ public class DesugarTests
 {
     private static string Desugar(string text)
     {
-        var result = Desugarer.Desugar(text, "Test.keen");
+        var result = Desugarer.Desugar(text, "Test.ks");
         Assert.Empty(result.Diagnostics);
         return result.Text;
     }
@@ -61,7 +61,7 @@ public class DesugarTests
     [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>() where T : new() { }", "write '[ConsumesThis] public R Open()'")]
     public void Move_This_Parameters_Are_KEEN001_Pointing_At_ConsumesThis(string keen, string expected, string message)
     {
-        var result = Desugarer.Desugar(keen, "Test.keen");
+        var result = Desugarer.Desugar(keen, "Test.ks");
         Assert.Equal(expected, result.Text);
         var diagnostic = Assert.Single(result.Diagnostics);
         Assert.Equal("KEEN001", diagnostic.Id);
@@ -125,7 +125,7 @@ public class DesugarTests
     public void Positions_Map_Back_To_The_Source()
     {
         var keen = "Send(move frame); var x = 1;";
-        var result = Desugarer.Desugar(keen, "Test.keen");
+        var result = Desugarer.Desugar(keen, "Test.ks");
         var desugared = result.Text;
         Assert.Equal(keen.IndexOf("frame"), result.ToOriginal(desugared.IndexOf("frame")));
         Assert.Equal(keen.IndexOf("var x"), result.ToOriginal(desugared.IndexOf("var x")));
@@ -140,12 +140,12 @@ public class DesugarTests
     [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "write '[ConsumesThis] public R M(...)'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
     {
-        var result = Desugarer.Desugar(keen, "Test.keen");
+        var result = Desugarer.Desugar(keen, "Test.ks");
         var diagnostic = Assert.Single(result.Diagnostics);
         Assert.Equal("KEEN001", diagnostic.Id);
         Assert.Contains(message, diagnostic.GetMessage());
         var span = diagnostic.Location.GetLineSpan();
-        Assert.Equal("Test.keen", span.Path);
+        Assert.Equal("Test.ks", span.Path);
         Assert.Equal(keen.IndexOf(at), span.StartLinePosition.Character);
     }
 }

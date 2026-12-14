@@ -21,7 +21,7 @@ public class LoweringTests
             public static string Flush() { var text = string.Join(",", Lines); Lines.Clear(); return text; }
         }
 
-        // An owned class (declared in a .keen file) whose drop is visible.
+        // An owned class (declared in a .ks file) whose drop is visible.
         public class Res
         {
             private readonly string _name;

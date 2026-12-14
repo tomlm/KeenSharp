@@ -1,4 +1,4 @@
-// binary-trees with native backing: binarytrees.keen with `using new NativeArena()`, lowered by hand as the Keen#
+// binary-trees with native backing: binarytrees.ks with `using new NativeArena()`, lowered by hand as the Keen#
 // compiler should lower it with a native allocator in scope. Comments name the Keen# construct each piece comes from.
 //
 // How it allocates: design.md's "owned class with a native allocator in scope → struct handle over native memory".

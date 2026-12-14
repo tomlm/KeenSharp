@@ -1,4 +1,4 @@
-// binary-trees with managed Arena/ObjectArena backing: binarytrees.keen, lowered by hand as the Keen# compiler should
+// binary-trees with managed Arena/ObjectArena backing: binarytrees.ks, lowered by hand as the Keen# compiler should
 // lower it with the managed backing. Comments name the Keen# construct each piece comes from.
 //
 // How it allocates: `using new Arena()` serving an owned class lowers to KeenSharp.Core's ObjectArena<TreeNode>

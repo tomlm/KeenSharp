@@ -8,33 +8,33 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace KeenSharp.Compiler;
 
-/// <summary>A <c>.keen</c> source file.</summary>
+/// <summary>A <c>.ks</c> source file.</summary>
 /// <param name="Path">The file's path; generated <c>#line</c> directives and diagnostics use it as given.</param>
 /// <param name="Text">The file's contents.</param>
 public sealed record KeenSource(string Path, string Text);
 
-/// <summary>The lowered C# for one <c>.keen</c> file.</summary>
-/// <param name="SourcePath">The <c>.keen</c> file it came from.</param>
+/// <summary>The lowered C# for one <c>.ks</c> file.</summary>
+/// <param name="SourcePath">The <c>.ks</c> file it came from.</param>
 /// <param name="Text">The C#, with <c>#line</c> directives pointing back at <paramref name="SourcePath"/>.</param>
 public sealed record KeenOutput(string SourcePath, string Text)
 {
     /// <summary>
-    /// The output file name: <c>Name.keen.cs</c>. Not <c>.g.cs</c>: Roslyn treats files named that way as generated
+    /// The output file name: <c>Name.ks.cs</c>. Not <c>.g.cs</c>: Roslyn treats files named that way as generated
     /// code, and analyzers that skip generated code (Patina among them) would never see the lowered code.
     /// </summary>
     public string FileName => OutputFileName(SourcePath);
 
-    /// <summary>The output file name for a <c>.keen</c> path.</summary>
-    public static string OutputFileName(string keenPath) => System.IO.Path.GetFileNameWithoutExtension(keenPath) + ".keen.cs";
+    /// <summary>The output file name for a <c>.ks</c> path.</summary>
+    public static string OutputFileName(string keenPath) => System.IO.Path.GetFileNameWithoutExtension(keenPath) + ".ks.cs";
 }
 
-/// <summary>Inputs besides the <c>.keen</c> files: what the project's C# compilation would see.</summary>
+/// <summary>Inputs besides the <c>.ks</c> files: what the project's C# compilation would see.</summary>
 public sealed class KeenCompileOptions
 {
     /// <summary>The project's references.</summary>
     public IList<MetadataReference> References { get; } = new List<MetadataReference>();
 
-    /// <summary>The project's other C# files, so <c>.keen</c> code can use their types (and they its types).</summary>
+    /// <summary>The project's other C# files, so <c>.ks</c> code can use their types (and they its types).</summary>
     public IList<SyntaxTree> CSharpTrees { get; } = new List<SyntaxTree>();
 
     /// <summary>Language version and preprocessor symbols.</summary>
@@ -55,26 +55,26 @@ public sealed class KeenCompileResult
         BindingCompilation = binding;
     }
 
-    /// <summary>One lowered file per <c>.keen</c> file, in input order.</summary>
+    /// <summary>One lowered file per <c>.ks</c> file, in input order.</summary>
     public IReadOnlyList<KeenOutput> Outputs { get; }
 
-    /// <summary>KEEN diagnostics, at <c>.keen</c> locations, in file and position order.</summary>
+    /// <summary>KEEN diagnostics, at <c>.ks</c> locations, in file and position order.</summary>
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
 
     /// <summary>Whether any diagnostic is an error.</summary>
     public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 
-    /// <summary>The compilation the <c>.keen</c> files were bound in (desugared, before lowering), for tests and tools.</summary>
+    /// <summary>The compilation the <c>.ks</c> files were bound in (desugared, before lowering), for tests and tools.</summary>
     public CSharpCompilation BindingCompilation { get; }
 }
 
 /// <summary>
-/// The Keen# front end: desugar each <c>.keen</c> file, bind them all with the project's C# files and references,
+/// The Keen# front end: desugar each <c>.ks</c> file, bind them all with the project's C# files and references,
 /// lower each one to C#.
 /// </summary>
 /// <remarks>
-/// C# errors in <c>.keen</c> code (a type that doesn't exist, a syntax error) are not reported here: the lowered code
-/// keeps them, and the C# compiler reports them at the <c>.keen</c> location through <c>#line</c>.
+/// C# errors in <c>.ks</c> code (a type that doesn't exist, a syntax error) are not reported here: the lowered code
+/// keeps them, and the C# compiler reports them at the <c>.ks</c> location through <c>#line</c>.
 /// </remarks>
 public static class KeenCompiler
 {
@@ -118,6 +118,6 @@ public static class KeenCompiler
     }
 
     private static string Header(string path, string newLine)
-        => "// Lowered from " + Path.GetFileName(path) + " by the Keen# compiler (keensharp). Edit the .keen file, not this one." + newLine
-            + "// #line directives map the code back to the .keen source, for diagnostics and the debugger." + newLine;
+        => "// Lowered from " + Path.GetFileName(path) + " by the Keen# compiler (keensharp). Edit the .ks file, not this one." + newLine
+            + "// #line directives map the code back to the .ks source, for diagnostics and the debugger." + newLine;
 }

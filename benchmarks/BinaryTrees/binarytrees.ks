@@ -1,4 +1,4 @@
-// binarytrees.keen: the Computer Language Benchmarks Game "binary-trees", written as Keen# users should write it.
+// binarytrees.ks: the Computer Language Benchmarks Game "binary-trees", written as Keen# users should write it.
 //
 // THIS FILE DOES NOT COMPILE YET, and no project builds it (it is a None item in BinaryTrees.PooledGC.csproj).
 // The compiler doesn't yet allocate owned classes from an arena, own self-referential fields, or let a method

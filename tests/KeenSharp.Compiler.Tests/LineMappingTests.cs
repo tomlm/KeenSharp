@@ -13,7 +13,7 @@ namespace KeenSharp.Compiler.Tests;
 
 /// <summary>
 /// <c>#line</c> mapping: compiler errors, sequence points (debugger stepping) and stack traces in lowered code point at
-/// the <c>.keen</c> file and line. Patina's diagnostics are covered in <see cref="DiagnosticTests"/>.
+/// the <c>.ks</c> file and line. Patina's diagnostics are covered in <see cref="DiagnosticTests"/>.
 /// </summary>
 public class LineMappingTests
 {
@@ -53,7 +53,7 @@ public class LineMappingTests
         var error = Assert.Single(errors);
         Assert.Equal("CS0029", error.Id);
         var span = error.Location.GetMappedLineSpan();
-        Assert.Equal("Test.keen", span.Path);
+        Assert.Equal("Test.ks", span.Path);
         Assert.Equal(16, span.StartLinePosition.Line + 1);
     }
 
@@ -77,7 +77,7 @@ public class LineMappingTests
         {
             var points = SequencePoints(pe, pdb, "Run");
             var visible = points.Where(p => !p.IsHidden).ToList();
-            Assert.All(visible, p => Assert.Equal("Test.keen", p.Document));
+            Assert.All(visible, p => Assert.Equal("Test.ks", p.Document));
 
             // Each statement (and the if block's brace) in order, then the two drops and the method's closing brace,
             // all on line 22: the end of the scope.
@@ -95,15 +95,15 @@ public class LineMappingTests
     {
         var built = Keen.Build(Program);
         var exception = Assert.Throws<InvalidOperationException>(() => Keen.Run(built, "T", "Run", true));
-        Assert.Contains("Test.keen:line 19", exception.StackTrace);
+        Assert.Contains("Test.ks:line 19", exception.StackTrace);
     }
 
     [Fact]
     public void Lowered_Code_Maps_Every_Line_It_Keeps()
     {
-        // Every line of the .keen file whose text survives lowering unchanged maps back to itself.
+        // Every line of the .ks file whose text survives lowering unchanged maps back to itself.
         var lowered = Keen.LowerText(Program);
-        var tree = CSharpSyntaxTree.ParseText(lowered, Keen.ParseOptions, "obj/Test.keen.cs");
+        var tree = CSharpSyntaxTree.ParseText(lowered, Keen.ParseOptions, "obj/Test.ks.cs");
         var keenLines = Program.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         var text = tree.GetText();
         var checkedLines = 0;
@@ -128,7 +128,7 @@ public class LineMappingTests
             }
             else if (keenLines.Contains(content))
             {
-                Assert.Fail($"'{content.Trim()}' maps to line {keenLine + 1}, but the .keen file has it elsewhere.\n{lowered}");
+                Assert.Fail($"'{content.Trim()}' maps to line {keenLine + 1}, but the .ks file has it elsewhere.\n{lowered}");
             }
         }
 
@@ -139,7 +139,7 @@ public class LineMappingTests
     {
         var result = Keen.Lower(keen);
         Assert.False(result.HasErrors, string.Join("; ", result.Diagnostics));
-        var tree = CSharpSyntaxTree.ParseText(result.Outputs[0].Text, Keen.ParseOptions, "obj/Test.keen.cs");
+        var tree = CSharpSyntaxTree.ParseText(result.Outputs[0].Text, Keen.ParseOptions, "obj/Test.ks.cs");
         return CSharpCompilation.Create("Mapped", [tree], Keen.References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
     }
 

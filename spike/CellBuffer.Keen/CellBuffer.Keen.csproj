@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The terminal port, milestone 2's exit criterion: CellBuffer.Pooled rewritten as Keen# (KeenTerminal.keen), with no
+    The terminal port, milestone 2's exit criterion: CellBuffer.Pooled rewritten as Keen# (KeenTerminal.ks), with no
     hand-written Dispose calls. The compiler writes the drops, the try/finally and the pool routing; the lowered C#
     goes through strict Patina, and, with [assembly: AllocationFree], the opt-in allocation check, like the other
     variants here. Managed Pool<T> backing.
