@@ -1,0 +1,48 @@
+<Project>
+
+  <!--
+    KeenSharp build integration for NoGC projects:
+      - PatinaStrict=true: Patina's ownership warnings become errors (Patina.NET 1.1+).
+      - After CoreCompile, keensharp-verify checks the compiled assembly for GC allocations. It only checks an
+        assembly marked [assembly: NoGC]; violations show up as build errors with source locations.
+
+    Properties:
+      KeenSharpVerify=false        skip the IL verifier.
+      PatinaStrict=false            keep Patina's default severities.
+      KeenSharpVerifierPath        path to keensharp-verify.dll (defaults to the package's tools folder).
+
+    Properties only feed conditions and commands here, so this file can be imported anywhere in a project:
+    MSBuild evaluates every property before any item or target.
+  -->
+  <PropertyGroup>
+    <PatinaStrict Condition="'$(PatinaStrict)' == ''">true</PatinaStrict>
+    <KeenSharpVerify Condition="'$(KeenSharpVerify)' == ''">true</KeenSharpVerify>
+    <KeenSharpVerifierPath Condition="'$(KeenSharpVerifierPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
+    <_KeenSharpDotnet>$(DOTNET_HOST_PATH)</_KeenSharpDotnet>
+    <_KeenSharpDotnet Condition="'$(_KeenSharpDotnet)' == ''">dotnet</_KeenSharpDotnet>
+    <_KeenSharpRefsFile>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-refs.txt</_KeenSharpRefsFile>
+    <_KeenSharpVerifyStamp>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-verified</_KeenSharpVerifyStamp>
+  </PropertyGroup>
+
+  <Target Name="KeenSharpVerify"
+          AfterTargets="CoreCompile"
+          Condition="'$(KeenSharpVerify)' == 'true'"
+          Inputs="@(IntermediateAssembly);$(KeenSharpVerifierPath)"
+          Outputs="$(_KeenSharpVerifyStamp)">
+
+    <WriteLinesToFile File="$(_KeenSharpRefsFile)" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+
+    <!-- Exec turns the verifier's canonical "file(line,col): error KS001: ..." lines into build errors, and fails
+         when any were logged; the exit code would only add a redundant MSB3073. -->
+    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpVerifierPath)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; --refs-file &quot;$(_KeenSharpRefsFile)&quot;"
+          IgnoreExitCode="true"
+          StandardOutputImportance="normal" />
+
+    <Touch Files="$(_KeenSharpVerifyStamp)" AlwaysCreate="true" />
+
+    <ItemGroup>
+      <FileWrites Include="$(_KeenSharpRefsFile);$(_KeenSharpVerifyStamp)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

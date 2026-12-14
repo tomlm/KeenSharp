@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks> <!-- ArenaTests checks allocation alignment through pointers -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <!--
+      The Patina analyzer, as a file only: OwnershipRulesTests runs it over code that uses these types. It must not
+      analyze this project, whose tests break ownership rules on purpose to observe what happens.
+    -->
+    <PackageReference Include="Patina.NET" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Patina.Annotations" />
+  </ItemGroup>
+
+  <!--
+    ExcludeAssets alone doesn't keep the analyzer away: it still reaches the compiler (through the KeenSharp.Core
+    reference). Take Patina's analyzers back out just before compiling.
+  -->
+  <Target Name="RemovePatinaAnalyzers" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Patina.'))" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(PkgPatina_NET)\analyzers\dotnet\cs\Patina.Analyzers.dll" Link="analyzers\Patina.Analyzers.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

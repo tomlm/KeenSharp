@@ -1,0 +1,49 @@
+name: BuildAndRunTests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+    - src/**
+    - spike/**
+    - tests/**
+    - benchmarks/**
+    - Directory.*.props
+    - Directory.*.targets
+  pull_request:
+    branches: [ "main" ]
+    paths:
+    - src/**
+    - spike/**
+    - tests/**
+    - benchmarks/**
+    - Directory.*.props
+    - Directory.*.targets
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout KeenSharp.slnx
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Restore dependencies
+      run: dotnet restore KeenSharp.slnx
+
+    # Building CellBuffer.NoGC runs Patina in strict mode and the IL verifier; either failing fails the build.
+    - name: Build
+      run: dotnet build --no-restore KeenSharp.slnx
+
+    - name: Test
+      run: dotnet test --no-build --verbosity normal KeenSharp.slnx
+
+    - name: Verifier on the NoGC spike (explicit)
+      run: dotnet src/KeenSharp.Verifier.Cli/bin/Debug/net10.0/keensharp-verify.dll spike/CellBuffer.NoGC/bin/Debug/net10.0/CellBuffer.NoGC.dll --ref spike/CellBuffer.NoGC/bin/Debug/net10.0

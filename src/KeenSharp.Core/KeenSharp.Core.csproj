@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Keen#'s core library, usable from plain C# today: the native allocators (Pool<T>, Lease<T>, Arena). Later the rest
+    of the system types the language builds on (owned collections, Utf8String, StringBuilder, Result<T, E>).
+
+    The library is itself NoGC: [assembly: NoGC], strict Patina, and the IL verifier after every build.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>KeenSharp</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <KeenSharpNoGC>true</KeenSharpNoGC>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- [Owned], [Owns] and friends, so Patina checks these types for any consumer that runs it. -->
+    <PackageReference Include="Patina.Annotations" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="KeenSharp.Core.Tests" />
+  </ItemGroup>
+
+</Project>

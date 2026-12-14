@@ -1,0 +1,23 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/CellBuffer.Benchmarks/CellBuffer.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/spike/">
+    <Project Path="spike/CellBuffer.Baseline/CellBuffer.Baseline.csproj" />
+    <Project Path="spike/CellBuffer.NoGC/CellBuffer.NoGC.csproj" />
+    <Project Path="spike/CellBuffer.Pooled/CellBuffer.Pooled.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/KeenSharp.Annotations/KeenSharp.Annotations.csproj" />
+    <Project Path="src/KeenSharp.Verifier/KeenSharp.Verifier.csproj" />
+    <Project Path="src/KeenSharp.Core/KeenSharp.Core.csproj" />
+    <Project Path="src/KeenSharp.Testing/KeenSharp.Testing.csproj" />
+    <Project Path="src/KeenSharp.Verifier.Cli/KeenSharp.Verifier.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CellBuffer.Tests/CellBuffer.Tests.csproj" />
+    <Project Path="tests/KeenSharp.Core.Tests/KeenSharp.Core.Tests.csproj" />
+    <Project Path="tests/KeenSharp.Testing.Tests/KeenSharp.Testing.Tests.csproj" />
+    <Project Path="tests/KeenSharp.Verifier.Tests/KeenSharp.Verifier.Tests.csproj" />
+  </Folder>
+</Solution>

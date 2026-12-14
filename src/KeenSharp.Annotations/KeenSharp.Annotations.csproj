@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>KeenSharp</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackageId>KeenSharp.Annotations</PackageId>
+    <Title>KeenSharp Annotations</Title>
+    <Description>Attributes for zero-GC .NET code: [assembly: NoGC] marks an assembly whose code makes no GC allocations, checked by the KeenSharp IL verifier, and [AllowGC] marks the explicit exceptions.</Description>
+    <PackageTags>nogc;gc;allocation;zero-allocation;keensharp</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+</Project>
