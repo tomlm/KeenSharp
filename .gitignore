@@ -424,3 +424,6 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Rust binaries are sources here, not build output (the VS rules above ignore every bin/ folder).
+!benchmarks/BinaryTrees/rust/src/bin/
