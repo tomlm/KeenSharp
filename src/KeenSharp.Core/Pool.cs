@@ -61,7 +61,8 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
 
     /// <summary>Takes a free slot, zeroed, as a lease. Throws when every slot is in use; use <see cref="TryNew"/> to handle that.</summary>
     /// <exception cref="InvalidOperationException">Every slot is in use.</exception>
-    [return: Owned]
+    // AllocatedFrom: the lease is owned, and Patina reports it outliving this pool (PAT025).
+    [return: AllocatedFrom]
     public readonly Lease<T> New()
     {
         if (!TryNew(out var lease))

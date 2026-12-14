@@ -143,8 +143,34 @@ public class OwnershipRulesTests
             arena.New<long>() = 1;
         }
         """)]
-    // An arena allocation is a view into the arena (PAT021's model), so this half of "an allocation can't outlive its
-    // allocator" already works. A lease outliving its pool is the half that needs a new rule.
+    // A lease outlives its pool: Pool<T>.New() is [return: AllocatedFrom].
+    [InlineData("PAT025", """
+        static void PoolFirst()
+        {
+            var pool = new Pool<int>(4);
+            var lease = pool.New();
+            pool.Dispose();
+            lease.Dispose();
+        }
+        """)]
+    [InlineData("PAT025", """
+        static Lease<int> Escapes()
+        {
+            using var pool = new Pool<int>(4);
+            return pool.New();
+        }
+        """)]
+    // Arena memory used after Reset(): Arena.Reset() is [InvalidatesBorrows].
+    [InlineData("PAT002", """
+        static void AfterReset()
+        {
+            using var arena = new Arena();
+            var values = arena.NewArray<int>(8);
+            arena.Reset();
+            values[0] = 1;
+        }
+        """)]
+    // An arena allocation is a view into the arena (PAT021's model), so it can't escape past the arena either.
     [InlineData("PAT021", """
         static Span<int> Escapes()
         {

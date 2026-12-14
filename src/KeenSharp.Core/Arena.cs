@@ -86,8 +86,10 @@ public unsafe struct Arena : IAllocator, IDisposable
 
     /// <summary>
     /// Frees every allocation at once and keeps the first chunk for reuse. Everything allocated before must no longer
-    /// be in use. With debug guards on, the freed memory is poisoned.
+    /// be in use. With debug guards on, the freed memory is poisoned. Patina reports a span from the arena used after
+    /// a reset (PAT002/PAT003).
     /// </summary>
+    [InvalidatesBorrows]
     public readonly void Reset()
     {
         ThrowIfDisposed();
