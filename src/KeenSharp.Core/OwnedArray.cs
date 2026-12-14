@@ -141,15 +141,24 @@ public struct OwnedArray<T> : IMemoryOwner<T>
 /// lowering rule 6). Like <see cref="OwnedArray{T}"/>, and disposing it drops every element first, in index order.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Elements are dropped through a constrained <see cref="IDisposable.Dispose"/> call, so an owned struct element is not
 /// boxed, and an empty element (<see langword="null"/>, or a <see langword="default"/> struct) drops nothing. Overwriting an
 /// element should drop the old value: Keen# lowers <c>a[i] = value</c> to <see cref="Drop.Replace{T}"/>.
+/// </para>
+/// <para>
+/// Unlike <see cref="OwnedArray{T}"/> it is not an <see cref="IMemoryOwner{T}"/>: a <see cref="Memory{T}"/> of owned
+/// values would let them be copied. <typeparamref name="T"/> is <see cref="MoveSafeAttribute"/>: elements are only moved.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The element type: owned, so disposable.</typeparam>
 [Owned]
-public struct OwnerArray<T> : IMemoryOwner<T>
+public struct OwnerArray<[MoveSafe] T> : IDisposable
     where T : IDisposable?
 {
+    // OwnedArray<T> and Lease<T> hold the array; they never copy an element, so they are safe for move-only T even
+    // though their type parameters aren't marked [MoveSafe] (they expose Memory<T>, which is for copyable T).
+#pragma warning disable PAT026
     [Owns]
     private OwnedArray<T> _items;
 
@@ -164,13 +173,16 @@ public struct OwnerArray<T> : IMemoryOwner<T>
     {
         _items = items;
     }
+#pragma warning restore PAT026
 
     /// <summary>
     /// An array of <paramref name="length"/> empty elements rented from <see cref="ArrayPool{T}.Shared"/>: what
     /// <c>new T[n]</c> lowers to when no allocator in scope serves <c>T[]</c>.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
+#pragma warning disable PAT026 // see _items
     public static OwnerArray<T> Rent(int length) => new(OwnedArray<T>.Rent(length));
+#pragma warning restore PAT026
 
     /// <summary>Whether the array holds memory (false for a default or disposed array).</summary>
     public readonly bool IsAllocated => _items.IsAllocated;
@@ -180,9 +192,6 @@ public struct OwnerArray<T> : IMemoryOwner<T>
 
     /// <summary>The elements, borrowed for as long as the array is held.</summary>
     public readonly Span<T> Span => _items.Span;
-
-    /// <summary>The elements as <see cref="Memory{T}"/>, borrowed like <see cref="Span"/>.</summary>
-    public readonly Memory<T> Memory => _items.Memory;
 
     /// <summary>An element, by reference.</summary>
     /// <exception cref="IndexOutOfRangeException"><paramref name="index"/> is outside the array.</exception>

@@ -98,7 +98,7 @@ public static class KeenCompiler
             options.References,
             options.CompilationOptions);
 
-        var facts = new OwnershipFacts(keenTrees);
+        var facts = new OwnershipFacts(keenTrees, binding);
         var outputs = new List<KeenOutput>();
         for (var i = 0; i < keenTrees.Count; i++)
         {

@@ -17,12 +17,21 @@ namespace KeenSharp.Compiler;
 ///   <item><c>gc { ... }</c> becomes its statements between <c>global::KeenSharp.Gc.Begin();</c> and
 ///   <c>global::KeenSharp.Gc.End();</c>. The braces go away, so declarations inside stay visible after the block. As an
 ///   embedded statement (<c>if (c) gc { ... }</c>) the braces stay.</item>
+///   <item>Allocator declarations. In a class or struct body, <c>using new Pool&lt;T&gt;(...);</c> becomes the field
+///   <c>[global::__KeenAllocator] Pool&lt;T&gt; __keenAlloc0 = new Pool&lt;T&gt;(...);</c>, and <c>using Pool&lt;T&gt; name = ...;</c>
+///   becomes <c>[global::__KeenAllocator] Pool&lt;T&gt; name = ...;</c>. In a block, <c>using new Pool&lt;T&gt;(...);</c> becomes
+///   <c>using var __keenAlloc0 = new Pool&lt;T&gt;(...);</c>; the named form is already a C# using declaration.</item>
+///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>.</item>
+///   <item>A consuming method's <c>move this</c> parameter becomes a trailing <c>global::__KeenThis __keenThis = default</c>
+///   parameter, so calls bind unchanged; the lowering removes it.</item>
 /// </list>
 /// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.keen</c> source.
 /// </summary>
 /// <remarks>
 /// <c>move</c>, <c>take</c> and <c>gc</c> are contextual: <c>move</c> or <c>take</c> is a keyword only when an identifier
-/// or <c>this</c> follows it, and <c>gc</c> only when <c>{</c> follows it. Elsewhere they are ordinary identifiers.
+/// or <c>this</c> follows it, and <c>gc</c> only when <c>{</c> follows it. Elsewhere they are ordinary identifiers. The
+/// operand of <c>move</c> or <c>take</c> is a chain of names, element accesses and calls (<c>this.lines[i]</c>,
+/// <c>LineAt(i)</c>); the lowering decides whether it can be moved from.
 /// </remarks>
 public static class Desugarer
 {
@@ -36,8 +45,32 @@ public static class Desugarer
         {
             public static T Move<T>(T value) => value;
             public static T Take<T>(T value) => value;
+            public static T[] NewIn<TAllocator, T>(TAllocator allocator, T[] array) => array;
+        }
+
+        // A field declared with 'using' in a class or struct body: an allocator.
+        [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
+        internal sealed class __KeenAllocatorAttribute : global::System.Attribute
+        {
+        }
+
+        // The type of the parameter that stands for 'move this' in a consuming method.
+        internal readonly struct __KeenThis
+        {
         }
         """;
+
+    /// <summary>The attribute that marks an allocator field (without the <c>Attribute</c> suffix).</summary>
+    public const string AllocatorAttributeName = "__KeenAllocator";
+
+    /// <summary>The type of the parameter that marks a consuming method.</summary>
+    public const string ConsumingParameterType = "__KeenThis";
+
+    /// <summary>The name of the parameter that marks a consuming method.</summary>
+    public const string ConsumingParameterName = "__keenThis";
+
+    /// <summary>The prefix of the name an unnamed allocator gets.</summary>
+    public const string UnnamedAllocatorPrefix = "__keenAlloc";
 
     /// <summary>What <c>gc {</c> becomes.</summary>
     public const string GcBegin = "global::KeenSharp.Gc.Begin();";
@@ -47,6 +80,8 @@ public static class Desugarer
 
     private const string MovePrefix = "global::" + MarkerTypeName + ".Move(";
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
+    private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
+    private const string ConsumingParameter = "global::" + ConsumingParameterType + " " + ConsumingParameterName + " = default";
 
     /// <summary>Desugars one <c>.keen</c> file.</summary>
     /// <param name="text">The <c>.keen</c> source.</param>
@@ -59,12 +94,26 @@ public static class Desugarer
             .Where(t => !t.IsKind(SyntaxKind.EndOfFileToken))
             .ToArray();
         var braces = MatchBraces(tokens);
+        var enclosing = EnclosingBraces(tokens);
         var edits = new List<TextEdit>();
         var diagnostics = new List<Diagnostic>();
+        var allocators = 0;
 
         for (var i = 0; i < tokens.Length; i++)
         {
             var token = tokens[i];
+            if (token.IsKind(SyntaxKind.UsingKeyword))
+            {
+                DesugarAllocator(tokens, i, enclosing[i] >= 0 && IsTypeBody(tokens, enclosing[i]), ref allocators, edits, diagnostics, source, path);
+                continue;
+            }
+
+            if (token.IsKind(SyntaxKind.NewKeyword))
+            {
+                DesugarNewIn(tokens, braces, i, edits, source);
+                continue;
+            }
+
             if (!token.IsKind(SyntaxKind.IdentifierToken) || IsMemberName(tokens, i))
             {
                 continue;
@@ -73,8 +122,12 @@ public static class Desugarer
             var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
             switch (token.Text)
             {
+                case "move" when next.IsKind(SyntaxKind.ThisKeyword) && IsConsumingParameter(tokens, braces, i):
+                    DesugarConsumingParameter(tokens, braces, i, edits, diagnostics, source, path);
+                    i++;
+                    break;
                 case "move" or "take":
-                    DesugarMove(tokens, i, edits, diagnostics, source, path);
+                    i = DesugarMove(tokens, braces, i, edits, diagnostics, source, path);
                     break;
                 case "gc" when next.IsKind(SyntaxKind.OpenBraceToken) && !Previous(tokens, i).IsKind(SyntaxKind.NewKeyword):
                     var close = braces[i + 1];
@@ -102,7 +155,7 @@ public static class Desugarer
             }
         }
 
-        edits.Sort((a, b) => a.Span.Start.CompareTo(b.Span.Start));
+        edits = [.. edits.OrderBy(e => e.Span.Start)];   // stable: insertions at one position keep their order
         var builder = new StringBuilder(text.Length + (edits.Count * 32));
         var position = 0;
         foreach (var edit in edits)
@@ -116,33 +169,37 @@ public static class Desugarer
         return new DesugarResult(path, source, builder.ToString(), edits, diagnostics);
     }
 
-    private static void DesugarMove(SyntaxToken[] tokens, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
+    /// <summary>Desugars <c>move</c>/<c>take</c> at <paramref name="i"/>; returns the index of the last token it consumed.</summary>
+    private static int DesugarMove(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
     {
         var keyword = tokens[i];
         var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
         if (next.IsKind(SyntaxKind.IdentifierToken) || next.IsKind(SyntaxKind.ThisKeyword))
         {
-            // The operand: a variable, or a chain of member names (this.f, a.b.c).
+            // The operand: a variable, or a chain of member names, element accesses and calls (this.f, a[i].b, At(i)).
             var last = i + 1;
-            while (last + 2 < tokens.Length && tokens[last + 1].IsKind(SyntaxKind.DotToken) && tokens[last + 2].IsKind(SyntaxKind.IdentifierToken))
+            while (last + 1 < tokens.Length)
             {
-                last += 2;
-            }
-
-            var after = last + 1 < tokens.Length ? tokens[last + 1] : default;
-            if (after.IsKind(SyntaxKind.OpenParenToken) || after.IsKind(SyntaxKind.OpenBracketToken))
-            {
-                var what = after.IsKind(SyntaxKind.OpenParenToken) ? "a call" : "an element access";
-                diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(keyword.SpanStart, after.Span.End),
-                    $"'{keyword.Text}' needs a variable or a field, not {what}. The result of a call is a temporary and moves without 'move'."));
-                return;
+                var after = tokens[last + 1];
+                if (after.IsKind(SyntaxKind.DotToken) && last + 2 < tokens.Length && tokens[last + 2].IsKind(SyntaxKind.IdentifierToken))
+                {
+                    last += 2;
+                }
+                else if ((after.IsKind(SyntaxKind.OpenBracketToken) || after.IsKind(SyntaxKind.OpenParenToken)) && partners[last + 1] > last + 1)
+                {
+                    last = partners[last + 1];
+                }
+                else
+                {
+                    break;
+                }
             }
 
             if (next.IsKind(SyntaxKind.ThisKeyword) && last == i + 1)
             {
                 diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(keyword.SpanStart, next.Span.End),
-                    $"'{keyword.Text} this' is not supported yet: consuming methods ('move this' in a declaration) come in milestone 2, phase 2."));
-                return;
+                    $"'{keyword.Text} this' is only valid as the first parameter of a method, which makes it a consuming method: 'public R Build(move this) {{ ... }}'. To consume a value, call a consuming method on it: '(move x).Build()'."));
+                return i + 1;
             }
 
             // 'move x' -> 'Move(x)': drop the space after the keyword too, unless a line break is in it.
@@ -150,13 +207,200 @@ public static class Desugarer
             var replaced = source.ToString(between).Contains('\n') ? keyword.Span : between;
             edits.Add(new TextEdit(replaced, keyword.Text == "move" ? MovePrefix : TakePrefix));
             edits.Add(new TextEdit(new TextSpan(tokens[last].Span.End, 0), ")"));
-            return;
+
+            // A move inside the operand (an index computed from a moved value) is desugared too; its edits nest.
+            for (var j = i + 2; j <= last; j++)
+            {
+                if (tokens[j].IsKind(SyntaxKind.IdentifierToken) && tokens[j].Text is "move" or "take" && !IsMemberName(tokens, j))
+                {
+                    j = DesugarMove(tokens, partners, j, edits, diagnostics, source, path);
+                }
+            }
+
+            return last;
         }
 
         if (next.IsKind(SyntaxKind.NewKeyword) || SyntaxFacts.IsLiteralExpression(next.Kind()) || IsLiteralToken(next))
         {
             diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(keyword.SpanStart, next.Span.End),
                 $"'{keyword.Text}' needs a variable or a field. A temporary has no other owner and moves without '{keyword.Text}'."));
+        }
+
+        return i;
+    }
+
+    /// <summary>
+    /// Whether <c>move this</c> at <paramref name="i"/> opens a method's parameter list: <c>M(move this)</c> or
+    /// <c>M(move this, int x)</c>, where the list is followed by a body (<c>{</c>, <c>=&gt;</c> or <c>where</c>).
+    /// </summary>
+    private static bool IsConsumingParameter(SyntaxToken[] tokens, int[] partners, int i)
+    {
+        if (i < 2 || !tokens[i - 1].IsKind(SyntaxKind.OpenParenToken) || i + 2 >= tokens.Length
+            || !(tokens[i + 2].IsKind(SyntaxKind.CloseParenToken) || tokens[i + 2].IsKind(SyntaxKind.CommaToken)))
+        {
+            return false;
+        }
+
+        var close = partners[i - 1];
+        if (close < 0 || close + 1 >= tokens.Length)
+        {
+            return false;
+        }
+
+        var name = tokens[i - 2];
+        var beforeName = i >= 3 ? tokens[i - 3] : default;
+        var body = tokens[close + 1];
+        return (name.IsKind(SyntaxKind.IdentifierToken) || name.IsKind(SyntaxKind.GreaterThanToken))
+            && !beforeName.IsKind(SyntaxKind.NewKeyword) && !beforeName.IsKind(SyntaxKind.DotToken)
+            && (body.IsKind(SyntaxKind.OpenBraceToken) || body.IsKind(SyntaxKind.EqualsGreaterThanToken)
+                || (body.IsKind(SyntaxKind.IdentifierToken) && body.Text == "where"));
+    }
+
+    /// <summary>
+    /// <c>M(move this, int x)</c> becomes <c>M(int x, global::__KeenThis __keenThis = default)</c>: a trailing optional
+    /// parameter, so calls bind unchanged and the lowering can find the method.
+    /// </summary>
+    private static void DesugarConsumingParameter(
+        SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
+    {
+        var close = partners[i - 1];
+        for (var j = i + 2; j < close; j++)
+        {
+            if (tokens[j].IsKind(SyntaxKind.ParamsKeyword))
+            {
+                diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End),
+                    "A consuming method ('move this') can't have a 'params' parameter yet."));
+                return;
+            }
+        }
+
+        if (tokens[i + 2].IsKind(SyntaxKind.CloseParenToken))
+        {
+            edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End), ConsumingParameter));
+            return;
+        }
+
+        // 'move this, ' goes; the marker parameter goes last.
+        edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 3].SpanStart), string.Empty));
+        edits.Add(new TextEdit(new TextSpan(tokens[close].SpanStart, 0), ", " + ConsumingParameter));
+    }
+
+    /// <summary>
+    /// <c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>. Only the array form: target-typed
+    /// <c>new(x)</c> followed by a type and <c>[</c> is never C#.
+    /// </summary>
+    private static void DesugarNewIn(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, SourceText source)
+    {
+        if (i + 1 >= tokens.Length || !tokens[i + 1].IsKind(SyntaxKind.OpenParenToken) || partners[i + 1] < 0)
+        {
+            return;
+        }
+
+        var close = partners[i + 1];
+        var typeStart = close + 1;
+        if (typeStart >= tokens.Length || !(tokens[typeStart].IsKind(SyntaxKind.IdentifierToken) || SyntaxFacts.IsPredefinedType(tokens[typeStart].Kind())))
+        {
+            return;
+        }
+
+        // The element type: names, dots, '::', generic arguments and '?', up to the '[' of the size.
+        var depth = 0;
+        var j = typeStart;
+        for (; j < tokens.Length; j++)
+        {
+            var kind = tokens[j].Kind();
+            if (kind == SyntaxKind.LessThanToken)
+            {
+                depth++;
+            }
+            else if (kind == SyntaxKind.GreaterThanToken)
+            {
+                depth--;
+            }
+            else if (kind == SyntaxKind.OpenBracketToken && depth == 0)
+            {
+                break;
+            }
+            else if (!(kind is SyntaxKind.IdentifierToken or SyntaxKind.DotToken or SyntaxKind.ColonColonToken or SyntaxKind.QuestionToken
+                or SyntaxKind.CommaToken || SyntaxFacts.IsPredefinedType(kind)))
+            {
+                return;
+            }
+        }
+
+        if (j >= tokens.Length || partners[j] < 0)
+        {
+            return;
+        }
+
+        var end = partners[j];
+        while (end + 2 < tokens.Length && tokens[end + 1].IsKind(SyntaxKind.OpenBracketToken) && partners[end + 1] > end)
+        {
+            end = partners[end + 1];   // jagged: new(x) T[n][]
+        }
+
+        edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End), NewInPrefix));
+        var gap = TextSpan.FromBounds(tokens[close].SpanStart, tokens[typeStart].SpanStart);
+        edits.Add(new TextEdit(source.ToString(gap).Contains('\n') ? tokens[close].Span : gap, ", new "));
+        edits.Add(new TextEdit(new TextSpan(tokens[end].Span.End, 0), ")"));
+    }
+
+    /// <summary>
+    /// Allocator declarations. In a type body <c>using</c> is never C#: <c>using new A(...);</c> becomes a field
+    /// <c>[global::__KeenAllocator] A __keenAllocN = new A(...);</c>, and <c>using A name ...;</c> becomes
+    /// <c>[global::__KeenAllocator] A name ...;</c>. In a block, <c>using new A(...);</c> becomes
+    /// <c>using var __keenAllocN = new A(...);</c>; everything else there is a C# <c>using</c> and stays.
+    /// </summary>
+    private static void DesugarAllocator(
+        SyntaxToken[] tokens, int i, bool inTypeBody, ref int counter, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
+    {
+        var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
+        if (next.IsKind(SyntaxKind.NewKeyword))
+        {
+            var name = UnnamedAllocatorPrefix + counter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!inTypeBody)
+            {
+                counter++;
+                edits.Add(new TextEdit(tokens[i].Span, "using var " + name + " ="));
+                return;
+            }
+
+            // The type: the tokens between 'new' and the '(' of the arguments.
+            var depth = 0;
+            var open = -1;
+            for (var j = i + 2; j < tokens.Length && !tokens[j].IsKind(SyntaxKind.SemicolonToken); j++)
+            {
+                if (tokens[j].IsKind(SyntaxKind.LessThanToken))
+                {
+                    depth++;
+                }
+                else if (tokens[j].IsKind(SyntaxKind.GreaterThanToken))
+                {
+                    depth--;
+                }
+                else if (tokens[j].IsKind(SyntaxKind.OpenParenToken) && depth == 0)
+                {
+                    open = j;
+                    break;
+                }
+            }
+
+            if (open <= i + 2)
+            {
+                diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, next.Span.End),
+                    "An allocator declaration is 'using new Allocator(...);' or 'using Allocator name = new(...);'."));
+                return;
+            }
+
+            counter++;
+            var type = source.ToString(TextSpan.FromBounds(tokens[i + 2].SpanStart, tokens[open - 1].Span.End));
+            edits.Add(new TextEdit(tokens[i].Span, "[global::" + AllocatorAttributeName + "] " + type + " " + name + " ="));
+            return;
+        }
+
+        if (inTypeBody)
+        {
+            edits.Add(new TextEdit(tokens[i].Span, "[global::" + AllocatorAttributeName + "]"));
         }
     }
 
@@ -178,27 +422,107 @@ public static class Desugarer
     private static bool IsEmbeddedStatementPosition(SyntaxToken previous)
         => previous.Kind() is SyntaxKind.CloseParenToken or SyntaxKind.ElseKeyword or SyntaxKind.DoKeyword;
 
-    /// <summary>For each brace token, the index of its partner, or -1 when it has none.</summary>
+    /// <summary>For each brace, bracket or parenthesis token, the index of its partner, or -1 when it has none.</summary>
     private static int[] MatchBraces(SyntaxToken[] tokens)
     {
         var partners = new int[tokens.Length];
-        var open = new Stack<int>();
-        for (var i = 0; i < tokens.Length; i++)
+        Array.Fill(partners, -1);
+        foreach (var (openKind, closeKind) in new[]
         {
-            partners[i] = -1;
-            if (tokens[i].IsKind(SyntaxKind.OpenBraceToken))
+            (SyntaxKind.OpenBraceToken, SyntaxKind.CloseBraceToken),
+            (SyntaxKind.OpenBracketToken, SyntaxKind.CloseBracketToken),
+            (SyntaxKind.OpenParenToken, SyntaxKind.CloseParenToken),
+        })
+        {
+            var open = new Stack<int>();
+            for (var i = 0; i < tokens.Length; i++)
             {
-                open.Push(i);
-            }
-            else if (tokens[i].IsKind(SyntaxKind.CloseBraceToken) && open.Count > 0)
-            {
-                var partner = open.Pop();
-                partners[partner] = i;
-                partners[i] = partner;
+                if (tokens[i].IsKind(openKind))
+                {
+                    open.Push(i);
+                }
+                else if (tokens[i].IsKind(closeKind) && open.Count > 0)
+                {
+                    var partner = open.Pop();
+                    partners[partner] = i;
+                    partners[i] = partner;
+                }
             }
         }
 
         return partners;
+    }
+
+    /// <summary>For each token, the index of the innermost '{' it is inside, or -1.</summary>
+    private static int[] EnclosingBraces(SyntaxToken[] tokens)
+    {
+        var enclosing = new int[tokens.Length];
+        var open = new Stack<int>();
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            if (tokens[i].IsKind(SyntaxKind.CloseBraceToken) && open.Count > 0)
+            {
+                open.Pop();
+            }
+
+            enclosing[i] = open.Count > 0 ? open.Peek() : -1;
+            if (tokens[i].IsKind(SyntaxKind.OpenBraceToken))
+            {
+                open.Push(i);
+            }
+        }
+
+        return enclosing;
+    }
+
+    /// <summary>
+    /// Whether the '{' at <paramref name="brace"/> opens a class, struct, interface or record body: its header (back to the
+    /// previous ';', '{' or '}', skipping attributes) has one of those keywords before any '('.
+    /// </summary>
+    private static bool IsTypeBody(SyntaxToken[] tokens, int brace)
+    {
+        var typeKeyword = false;
+        var brackets = 0;
+        for (var j = brace - 1; j >= 0; j--)
+        {
+            var kind = tokens[j].Kind();
+            if (kind == SyntaxKind.CloseBracketToken)
+            {
+                brackets++;
+                continue;
+            }
+
+            if (kind == SyntaxKind.OpenBracketToken)
+            {
+                brackets--;
+                continue;
+            }
+
+            if (brackets > 0)
+            {
+                continue;
+            }
+
+            if (kind is SyntaxKind.SemicolonToken or SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken)
+            {
+                break;
+            }
+
+            if (kind is SyntaxKind.ClassKeyword or SyntaxKind.StructKeyword or SyntaxKind.InterfaceKeyword or SyntaxKind.RecordKeyword)
+            {
+                typeKeyword = true;
+            }
+            else if (kind == SyntaxKind.OpenParenToken)
+            {
+                typeKeyword = false;   // the keyword came after a '(': a constraint ('where T : class'), not a declaration
+            }
+            else if (kind == SyntaxKind.EqualsGreaterThanToken)
+            {
+                return false;
+            }
+        }
+
+        return typeKeyword;
     }
 
     private static Diagnostic Error(DiagnosticDescriptor descriptor, SourceText source, string path, TextSpan span, string message)

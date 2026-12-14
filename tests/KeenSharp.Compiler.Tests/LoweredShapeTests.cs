@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using KeenSharp.Compiler.Tests.Infrastructure;
 
 namespace KeenSharp.Compiler.Tests;
@@ -136,24 +138,157 @@ public class LoweredShapeTests
     }
 
     [Fact]
-    public void Bcl_Disposables_Stay_Plain_CSharp()
+    public void Bcl_Disposables_The_Code_Creates_Are_Owned()
     {
+        // Phase 2: a disposable value created in .keen code is owned. 'using var' stays C# (and is KEEN008, info).
         var lowered = Keen.LowerText("""
             using System.IO;
             public static class S
             {
-                public static long M()
+                public static long M(Stream borrowed)
                 {
                     using var stream = new MemoryStream();
                     var other = new MemoryStream();
                     var moved = move other;
-                    return stream.Length + moved.Length;
+                    var alias = borrowed;
+                    return stream.Length + moved.Length + alias.Length;
                 }
             }
             """);
-        Assert.DoesNotContain("try", lowered);
-        Assert.DoesNotContain("Patina", lowered);
-        Assert.Contains("var moved = other;", lowered);
+        Assert.Contains("using var stream = new MemoryStream();", lowered);
+        Assert.Contains("var moved = global::Patina.Own.Move(ref other);", lowered);
+        Assert.Contains("moved?.Dispose();", lowered);
+        Assert.Contains("other?.Dispose();", lowered);
+        Assert.DoesNotContain("alias?.Dispose();", lowered);
+        Assert.DoesNotContain("borrowed?.Dispose();", lowered);
+        Assert.DoesNotContain("[global::Patina.Owns] Stream", lowered);
+    }
+
+    private const string Phase2Types = """
+        using System;
+        using KeenSharp;
+
+        public class Res { }
+
+        public struct Line
+        {
+            public byte[] Cells;
+            public bool Wrapped;
+        }
+
+        public struct Plain
+        {
+            public int X;
+        }
+
+        public class Screen
+        {
+            using new Pool<int>(capacity: 4, slotLength: 8);
+            using Pool<byte> bytes = new(capacity: 4, slotLength: 64);
+            private Line[] _lines;
+            private Res _first;
+            private int[] _counts;
+
+            public Screen(int n)
+            {
+                _lines = new Line[n];
+                _counts = new int[n];
+                _first = new Res();
+            }
+
+            public ref Line At(int i) => ref _lines[i];
+
+            public void Fill(int i, int n) => _lines[i].Cells = new byte[n];
+
+            public void Shift() => At(0) = take At(1);
+
+            public byte[] Copy(in byte[] source)
+            {
+                var copy = new(bytes) byte[source.Length];
+                return copy;
+            }
+
+            public Screen Done(move this) => this;
+        }
+        """;
+
+    private static readonly string Lowered2 = Keen.LowerText(Phase2Types);
+
+    [Theory]
+    // Rule 5 for structs: a struct holding an owned field is owned; its Dispose is not virtual.
+    [InlineData("[global::Patina.Owned] public struct Line : global::System.IDisposable")]
+    [InlineData("[global::Patina.Owns] public global::KeenSharp.OwnedArray<byte> Cells;")]
+    [InlineData("global::Patina.Own.Take(ref this.Cells).Dispose();")]
+    // Rule 6: owned arrays.
+    [InlineData("[global::Patina.Owns] private global::KeenSharp.OwnerArray<Line> _lines;")]
+    [InlineData("[global::Patina.Owns] private global::KeenSharp.OwnedArray<int> _counts;")]
+    [InlineData("public global::KeenSharp.OwnedArray<byte> Copy(in global::KeenSharp.OwnedArray<byte> source)")]
+    // Rule 7: allocator fields, owned, after the other fields in Dispose.
+    [InlineData("[global::Patina.Owns] Pool<int> __keenAlloc0 = new Pool<int>(capacity: 4, slotLength: 8);")]
+    [InlineData("[global::Patina.Owns] Pool<byte> bytes = new(capacity: 4, slotLength: 64);")]
+    // Rule 8: new T[n] by scope: the class allocator serving int[], the default for Line[], an explicit one.
+    [InlineData("global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.Rent(n));")]
+    [InlineData("global::KeenSharp.Drop.Replace(ref _counts, new global::KeenSharp.OwnedArray<int>(this.__keenAlloc0.New(n)));")]
+    [InlineData("var copy = new global::KeenSharp.OwnedArray<byte>(bytes.New(source.Length));")]
+    [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, new global::KeenSharp.OwnedArray<byte>(this.bytes.New(n)));")]
+    // Rule 4 for ref-returning calls and elements, and take of a ref-returning call.
+    [InlineData("global::KeenSharp.Drop.Replace(ref At(0), global::Patina.Own.Take(ref At(1)));")]
+    // Rule 10: a consuming method that returns 'this' keeps its receiver.
+    [InlineData("public Screen Done() => this;")]
+    public void Phase2_Lowered_Code_Contains(string fragment)
+        => Assert.Contains(fragment, Lowered2);
+
+    [Fact]
+    public void Allocators_Drop_After_The_Owned_Fields()
+    {
+        var order = new[] { "Take(ref this._counts)", "Take(ref this._first)", "Take(ref this._lines)", "Take(ref this.bytes)", "Take(ref this.__keenAlloc0)" }
+            .Select(f => Lowered2.IndexOf(f, StringComparison.Ordinal))
+            .ToArray();
+        Assert.True(order.All(i => i >= 0), Lowered2);
+        Assert.Equal(order.OrderBy(i => i), order);
+    }
+
+    [Fact]
+    public void A_Struct_Without_Owned_Fields_Stays_Plain()
+    {
+        Assert.Contains("public struct Plain\n", Lowered2.Replace("\r\n", "\n"));
+        Assert.DoesNotContain("readonly Pool", Lowered2);
+    }
+
+    [Fact]
+    public void Block_Allocators_Lose_Using_And_Drop_Last()
+    {
+        var lowered = Keen.LowerText("""
+            using KeenSharp;
+            public static class S
+            {
+                public static int M()
+                {
+                    using new Pool<int>(capacity: 2, slotLength: 4);
+                    var a = new int[4];
+                    return a.Length;
+                }
+            }
+            """);
+        Assert.Contains("var __keenAlloc0 = new Pool<int>(capacity: 2, slotLength: 4);", lowered);
+        Assert.DoesNotContain("using var", lowered);
+        Assert.Contains("var a = new global::KeenSharp.OwnedArray<int>(__keenAlloc0.New(4));", lowered);
+        Assert.True(lowered.IndexOf("a.Dispose();", StringComparison.Ordinal) < lowered.IndexOf("__keenAlloc0.Dispose();", StringComparison.Ordinal), lowered);
+    }
+
+    [Fact]
+    public void A_Consuming_Method_Drops_Its_Receiver_In_A_Finally()
+    {
+        var lowered = Keen.LowerText("""
+            public class B
+            {
+                public int Build(move this) => 1;
+            }
+            """);
+        Assert.Contains("public int Build()", lowered);
+        Assert.Contains("return 1;", lowered);
+        Assert.Contains("this.Dispose();", lowered);
+        Assert.DoesNotContain("__keenThis", lowered);
     }
 
     [Fact]
