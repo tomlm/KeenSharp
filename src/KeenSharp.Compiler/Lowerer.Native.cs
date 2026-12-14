@@ -32,10 +32,8 @@ internal sealed partial class Lowerer
     /// </summary>
     private StructDeclarationSyntax LowerNativeClass(ClassDeclarationSyntax node, ClassDeclarationSyntax visited, INamedTypeSymbol symbol)
     {
-        var nl = _newLine;
         var indent = IndentOf(node.CloseBraceToken) + "    ";
         var (line, column) = Position(node.Identifier.SpanStart);
-        var full = FullName(symbol);
 
         var members = new List<MemberDeclarationSyntax>();
         var initializers = new List<(string Name, ExpressionSyntax Value)>();

@@ -20,6 +20,8 @@ programs contain no pool logic, and the one allocator added for them (`ObjectAre
 | Variant | Backing | How nodes are allocated | Parallelism |
 | --- | --- | --- | --- |
 | [`binarytrees.ks`](binarytrees.ks) | Managed `Arena` (or native, with `using new NativeArena()`) | Plain `new TreeNode(...)`, served by a block-scoped `using new Arena()` per tree | 4 workers, each taking every 4th tree of every depth |
+| [`BinaryTrees.Keen`](BinaryTrees.Keen/BinaryTrees.Keen.csproj) | Managed, reused | `binarytrees.ks` compiled by the Keen# compiler: `TreeNode` objects recycled by the `Arena` (`Arena.NewObject<TreeNode>()`) | As the `.ks` |
+| [`BinaryTrees.KeenNative`](BinaryTrees.KeenNative/BinaryTrees.KeenNative.csproj) | Native | The same `binarytrees.ks` compiled with `Arena` meaning `NativeArena`: `TreeNode` becomes a struct behind `TreeNode*` | As the `.ks` |
 | [`BinaryTrees.CSharpGC`](BinaryTrees.CSharpGC/Program.cs) | GC heap (plain C#) | `new TreeNode(...)` on the GC heap: the published fastest C# program, C# naot #2 | Per depth, 4 `Task.Run` tasks splitting that depth's trees (as published) |
 | [`BinaryTrees.PooledGC`](BinaryTrees.PooledGC/Program.cs) | Managed, reused | GC objects recycled by `KeenSharp.ObjectArena<TreeNode>`, one per worker, `Reset()` after every tree | As the `.ks`: 4 long-lived workers, one arena each |
 | [`BinaryTrees.NoGC`](BinaryTrees.NoGC/Program.cs) | Native | `TreeNode` lowered to an unmanaged struct handled by `TreeNode*`, allocated from `KeenSharp.Native.NativeArena` (one per worker, `Reset()` after every tree) | As the `.ks` |
@@ -29,6 +31,16 @@ programs contain no pool logic, and the one allocator added for them (`ObjectAre
 `using new Arena()` and `using new NativeArena()`. That one line is the only difference in the source; there is no
 language mode. (The project names predate dropping the verification levels.) Their comments name the Keen# construct
 each piece comes from.
+
+`Keen` and `KeenNative` are the compiler's output for the same two backings (milestone 2, phase 3; see
+[Phase 3 as built](../../docs/milestone2.md#phase-3-as-built)). Both compile `binarytrees.ks` itself. `KeenNative`
+makes the one-line switch as a build setting, a `global using Arena = KeenSharp.Native.NativeArena;` in its harness, so
+the file stays the same. The lowered code is in `obj/<config>/net10.0/keen/binarytrees.ks.cs`. It has the hand
+lowerings' structure: one arena per worker, hoisted out of both loops and reset after every tree, with `BottomUpTree`
+taking it as a hidden `ref` parameter. With `Arena`, `new TreeNode(l, r)` is `TreeNode.__KeenNew(ref arena, l, r)`, an
+object from `Arena.NewObject<TreeNode>()` with the constructor body run on it. With `NativeArena`, `TreeNode` is an
+unmanaged struct and the same call takes a zeroed block from `Allocator.New<TreeNode, TAlloc>`. Each harness is a
+`Program.cs` that calls the `.ks` file's `Run` through BenchHost.
 
 - **The managed lowering (`PooledGC`).** KeenSharp.Core's managed `Arena` serves only `unmanaged` values, so an
   arena serving an owned class gets a typed object arena for it, `ObjectArena<TreeNode>`. `new TreeNode(l, r)` becomes `arena.New()`
@@ -78,40 +90,44 @@ bytes and GC pause time. It fails if any run's output differs from the expected 
 `-Workers` (default 4) sets the C# variants' `--workers` and Rust's `RAYON_NUM_THREADS`. Use `-WorkstationGC` to
 run .NET with `DOTNET_gcServer=0`.
 
-Tests: `tests/BinaryTrees.Tests` runs every C# variant at n = 10 with 1, 3, 4 and 8 workers against
-[expected/n10.txt](expected/n10.txt), the Benchmarks Game's own output file. It also runs n = 14 and n < 6 against the
-closed form (a depth-d tree has 2^(d+1) − 1 nodes), and checks that [expected/n21.txt](expected/n21.txt) matches the
-closed form. A further test checks that the native worker allocates nothing.
+Tests: `tests/BinaryTrees.Tests` runs every C# variant, the compiled ones included, at n = 10 with 1, 3, 4 and 8
+workers against [expected/n10.txt](expected/n10.txt), the Benchmarks Game's own output file. It also runs n = 14 and
+n < 6 against the closed form (a depth-d tree has 2^(d+1) − 1 nodes), and checks that
+[expected/n21.txt](expected/n21.txt) matches the closed form. Further tests check that the native workers (`NoGC`,
+`KeenNative`) allocate nothing and the managed ones (`PooledGC`, `Keen`) allocate only while their arena grows.
 
-## What the compiler needs to compile `binarytrees.ks`
+## What the compiler needed to compile `binarytrees.ks`
 
-These are phase 3 of [milestone 2](../../docs/milestone2.md); phases 1 and 2 don't allocate owned classes from a pool
-or arena, or back them with native memory.
+These were phase 3 of [milestone 2](../../docs/milestone2.md), and all but the last are done
+([Phase 3 as built](../../docs/milestone2.md#phase-3-as-built) has the details):
 
-1. **Owned classes allocated from a scope allocator.** `new TreeNode(...)` with `using new Arena()` in scope must
-   resolve to the arena. The managed `Arena` serves only `unmanaged` values, so an arena serving a class needs a typed
-   object arena per class (`ObjectArena<T>`). With `NativeArena` the class becomes a struct over native memory.
-2. **Constructors run on allocator memory.** `new C(args)` lowers to "take an object or block, then run the
-   constructor body on it". On recycled objects, that body must assign every field, including fields the source
-   constructor leaves at their defaults.
-3. **Owned self-referential fields.** `TreeNode? left, right` are owned, nullable and recursive. A node owns its
-   subtree, and `null` means no child. A heap-allocated tree would need a recursive drop (and a non-recursive one,
-   for deep trees). An arena-allocated tree needs none.
-4. **Drop elision for arena values.** Dropping a value from an arena does nothing: no `IDisposable`, no `try/finally`
-   per node. The arena frees everything at the end of its block.
-5. **Recursion that returns owned values.** `BottomUpTree` returns a new owned tree. Its temporaries move into the
-   constructor's by-value parameters without `move`. Ownership checking has to follow this through recursion.
-6. **An allocator that flows into callees.** `BottomUpTree` uses plain `new` but declares no allocator. Its nodes must
-   come from its caller's arena. This is design.md's open question "should a method be able to opt in to its
-   caller's allocator (`uses allocator`)?". The `.ks` uses that candidate syntax. Both lowerings pass the arena as a
-   hidden `ref` parameter. The alternative available today is an explicit `Arena` parameter with `new(arena)`.
-7. **Arena hoisting.** A block-scoped arena inside a loop lowers to one arena outside the loop, reset at each block
-   exit. Otherwise every iteration would set up and tear down an arena, which costs GC allocations for the managed
-   `Arena`.
-8. **The native class-to-struct lowering.** Member access on a handle (`left.ItemCheck()` → `TreeNode.ItemCheck(p)`),
-   `null` as a null handle, and `is null` checks.
-9. **Borrows across threads.** Lending `checks` slices to tasks is a borrow that crosses threads, which v1 doesn't
-   check (no `Send`/`Sync`, a design non-goal).
+1. **Owned classes allocated from a scope allocator.** Done. With `using new Arena()` in scope, `new TreeNode(...)`
+   comes from the arena: one `Arena` serves every class through `Arena.NewObject<T>()`, a reusable object list per class
+   beside its byte chunks. With a `NativeArena` the class becomes a struct over native memory (item 8).
+2. **Constructors run on allocator memory.** Done. `new C(args)` lowers to `C.__KeenNew(ref arena, args)`: take an
+   object (or a zeroed native block), then run the constructor body on it (`__KeenInit`). On a reused object the
+   fields the constructor doesn't set first are reset to their initializers or defaults.
+3. **Owned self-referential fields.** Done. `TreeNode? left, right` are legal. A tree needs no drop, recursive or not:
+   see item 4.
+4. **Drop elision for arena values.** Done, per type: an owned class created with an arena in scope whose drop does
+   nothing (it owns only other such classes) is an *arena class*, with no `IDisposable`, no `try/finally` and no drop
+   anywhere. A class whose drop does something still comes from the heap in an arena scope, since an arena never runs
+   drops.
+5. **Recursion that returns owned values.** Done. Arena classes aren't tracked by Patina (the arena owns them), so the
+   temporaries flow into the constructor with nothing to check. The cost: no use-after-move check for arena classes.
+6. **An allocator that flows into callees.** Done. `uses allocator` lowers to a hidden first parameter
+   `ref __TKeenAlloc __keenAlloc`, generic over the allocator type, and each call passes the caller's innermost
+   allocator (KEEN009 when there is none).
+7. **Arena hoisting.** Done. An unnamed `using new Arena();` that starts a loop body becomes one arena before the
+   outermost loop it can leave, reset in a `finally` at the end of every iteration.
+8. **The native class-to-struct lowering.** Done. `class TreeNode` becomes `unsafe struct TreeNode`, references become
+   `TreeNode*`, `left.ItemCheck()` becomes `left->ItemCheck()`, `left is null` becomes `left == null`.
+9. **Borrows across threads.** Still open. The `.ks` file now runs its workers under `Parallel.For`, whose lambdas
+   can't outlive the call. With `Task.Run` and `Task.WaitAll`, Patina reports the lambdas' borrow of the owned `checks`
+   array (PAT021), because it can't see that `WaitAll` joins them. v1 still has no `Send`/`Sync` (a design non-goal).
+
+What the compiler doesn't check yet is that no node outlives its arena (design.md's lifetime rules). Returning a node
+out of the block that owns its arena compiles; see [Not handled in phase 3](../../docs/milestone2.md#not-handled-in-phase-3).
 
 ### Timing with hyperfine
 
@@ -135,47 +151,64 @@ Run it on a quiet machine: at a few hundred milliseconds per run, another busy p
 
 hyperfine 2.0.0, 10 runs and 2 warm-ups per command, each in its own process; NativeAOT (win-x64) for the .NET
 programs, `--release` with `target-cpu=native` for Rust; server GC for .NET (as the published C# program uses). 13th
-Gen Intel Core i7-1360P laptop, Windows 11, on a quiet machine, Dec 14, 2026. Every program's output was checked
-against `expected/n21.txt` first. The Keen# columns are the hand-written lowerings, not compiler output yet.
+Gen Intel Core i7-1360P laptop, Windows 11, Dec 14, 2026 (`./run-hyperfine.ps1`). Every program's output was checked
+against `expected/n21.txt` first. "Hand-written" is the `.ks` file lowered by hand (`PooledGC`, `NoGC`); "compiled" is
+what the Keen# compiler makes of the same file (`Keen`, `KeenNative`).
 
 **Parallel, 4 threads**
 
 | Program | Mean | vs Rust, same structure |
 | --- | ---: | ---: |
-| Rust #5: bumpalo + rayon, a fresh arena per tree | 2.32 s ± 0.08 | 1.47× slower |
-| Rust: 4 workers, one arena each, reset per tree (`bump_workers`) | **1.58 s ± 0.03** | 1.00 |
-| C# on the GC (the published C# program) | 7.22 s ± 0.17 | 4.6× slower |
-| Keen# managed lowering (`PooledGC`, object arena per worker) | 4.60 s ± 0.50 | 2.9× slower |
-| Keen# native lowering (`NoGC`, native arena per worker) | 1.85 s ± 0.08 | 1.17× slower |
+| Rust #5: bumpalo + rayon, a fresh arena per tree | 2.31 s ± 0.05 | 1.52× slower |
+| Rust: 4 workers, one arena each, reset per tree (`bump_workers`) | **1.52 s ± 0.03** | 1.00 |
+| C# on the GC (the published C# program) | 6.64 s ± 0.20 | 4.4× slower |
+| Keen# managed, hand-written (`PooledGC`) | 4.21 s ± 0.26 | 2.8× slower |
+| Keen# managed, compiled (`Keen`, `using new Arena()`) | 4.37 s ± 0.22 | 2.9× slower |
+| Keen# native, hand-written (`NoGC`) | 1.78 s ± 0.04 | 1.17× slower |
+| Keen# native, compiled (`KeenNative`, `using new NativeArena()`) | 1.96 s ± 0.04 | 1.29× slower |
 
 **Single-threaded**
 
 | Program | Mean | vs Rust, same structure |
 | --- | ---: | ---: |
-| Rust: a `Box` per node (`box_single`) | 49.0 s ± 3.5 | (see below) |
-| Rust: one arena, reset per tree (`bump_single`) | **3.09 s ± 0.13** | 1.00 |
-| C# on the GC | 13.5 s ± 0.7 | 4.4× slower |
-| Keen# managed lowering | 8.2 s ± 1.3 | 2.7× slower |
-| Keen# native lowering | 4.42 s ± 0.32 | 1.43× slower |
+| Rust: a `Box` per node (`box_single`) | 31.5 s ± 0.6 | (see below) |
+| Rust: one arena, reset per tree (`bump_single`) | **3.62 s ± 0.06** | 1.00 |
+| C# on the GC | 11.3 s ± 0.6 | 3.1× slower |
+| Keen# managed, hand-written | 6.92 s ± 0.23 | 1.9× slower |
+| Keen# managed, compiled | 6.72 s ± 0.26 | 1.9× slower |
+| Keen# native, hand-written | 4.49 s ± 0.18 | 1.24× slower |
+| Keen# native, compiled | 5.11 s ± 0.07 | 1.41× slower |
 
 Reading them:
 
-- **Compare like with like.** Against Rust with the same structure (one arena per worker, reset per tree), the native
-  lowering is 17% slower on 4 threads and 43% slower on one. It looked 20% faster than Rust #5, but that came from
-  Rust #5's structure, not from Keen#: a fresh bumpalo arena per tree costs Rust #5 32% against its own per-worker
-  version.
-- **Arenas are the whole game.** Per-node allocation is slow everywhere: the GC version is 4–5× behind the arena
-  versions, and Rust's `Box` per node takes 49 s. That last number is mostly the Windows heap (`HeapAlloc`) under
-  millions of small allocations and frees; on Linux with glibc it would be several times faster, so don't read it as
-  "Rust is slow".
-- **The managed arena is the GC-friendly middle:** 1.6–1.7× faster than the GC version by reusing node objects, but the nodes
-  are still GC objects that the collector traces, so it stays well behind native memory.
-- **What's left between the native lowering and Rust:** the per-node path is now a capacity check, a pointer bump and zeroing 16 bytes,
-  close to bumpalo's. The remaining gap is plausibly code generation (NativeAOT's RyuJIT versus LLVM on a recursive
-  hot loop), the zeroing (bumpalo writes the node directly), and the disposed-arena check per node. Worth profiling
-  once the compiler generates this code itself.
-- Before the NativeArena rewrite (Dec 14), `Reset()` kept only the first 64 KiB chunk, so every depth-21 tree
-  re-malloced about a thousand chunks.
+- **The compiler's managed output matches the hand-written lowering:** 4% slower on 4 threads and 3% faster on one,
+  both within the runs' spread. It allocates nodes through `Arena.NewObject<TreeNode>()` (a per-class object list in
+  the arena) where `PooledGC` uses an `ObjectArena<TreeNode>` directly. The extra slot lookup doesn't show.
+- **The compiler's native output is 10–14% behind `NoGC`.** The lowered code has `NoGC`'s structure (one hoisted
+  arena per worker, a reset per tree, `Allocator.New` plus the constructor body per node), so we bisected the
+  difference by changing `NoGC` toward the compiled code, at depth 21 with one worker. Making `ItemCheck` an instance
+  method called through `left->ItemCheck()` costs nothing (−1%). Writing `BottomUpTree` and `New` generic over the
+  allocator (`BottomUpTree<TAlloc>(ref TAlloc alloc)`, `Allocator.New<TreeNode, TAlloc>`), as `uses allocator` lowers
+  them, costs 11–16%. The same code with a concrete `ref NativeArena` is back within noise of `NoGC`. So the gap is
+  the generic hidden allocator parameter: NativeAOT compiles the generic instantiation of the hot recursive path less
+  well than the concrete method, even though `TAlloc` is a struct and the code is specialized. The managed backing
+  doesn't show the effect. A fix in the compiler would pass the concrete allocator type when every caller of a
+  `uses allocator` method gives it the same one (here, always `NativeArena`), keeping the generic form for mixed
+  callers. Not done yet.
+- **Compare like with like.** Against Rust with the same structure (one arena per worker, reset per tree), the
+  hand-written native lowering is 17% slower on 4 threads and 24% slower on one, and the compiled one 29% and 41%. Rust
+  #5's fresh bumpalo arena per tree costs it 52% against its own per-worker version.
+- **Arenas are the whole game.** Per-node allocation is slow everywhere: the GC version is 3–4× behind Rust's arena
+  versions, and Rust's `Box` per node takes 31 s. That number is mostly the Windows heap (`HeapAlloc`) under millions
+  of small allocations and frees; on Linux with glibc it would be several times faster, so don't read it as "Rust is
+  slow".
+- **The managed arena is the GC-friendly middle:** 1.5–1.7× faster than the GC version by reusing node objects, but
+  the nodes are still GC objects that the collector traces, so it stays well behind native memory.
+- **What's left between the native lowering and Rust:** the per-node path is a capacity check, a pointer bump and
+  zeroing 16 bytes, close to bumpalo's. The remaining gap is plausibly code generation (NativeAOT's RyuJIT versus
+  LLVM on a recursive hot loop), the zeroing (bumpalo writes the node directly), and the disposed-arena check per node.
+- This machine varies from run to run: an earlier run (before the compiled variants existed) had `bump_single` at
+  3.09 s and `box_single` at 49 s. Compare within one table.
 
 ## Rust
 
