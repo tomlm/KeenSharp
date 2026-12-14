@@ -19,6 +19,19 @@ internal enum ObjectAllocatorKind
     Class,
 }
 
+/// <summary>Which backings an allocator serving objects has: managed objects (<c>Arena</c>), native structs (<c>NativeArena</c>), or both.</summary>
+[System.Flags]
+internal enum Backings
+{
+    None = 0,
+
+    /// <summary>Reusable GC objects: <c>KeenSharp.Arena</c> (any <c>KeenSharp.IObjectAllocator</c>).</summary>
+    Managed = 1,
+
+    /// <summary>Native memory: <c>KeenSharp.Native.NativeArena</c>, which serves an owned class as a struct behind a pointer.</summary>
+    Native = 2,
+}
+
 /// <summary>An allocator serving objects at a site: its kind, the name to pass by <c>ref</c>, and its type (null for <see cref="ObjectAllocatorKind.Caller"/>).</summary>
 internal sealed record ObjectAllocator(ObjectAllocatorKind Kind, string Name, ITypeSymbol? Type)
 {
@@ -44,6 +57,9 @@ internal static class Allocators
     /// <summary>The interface an allocator serving objects implements, and that constrains <see cref="HiddenTypeParameter"/>.</summary>
     public const string ObjectAllocatorInterface = "global::KeenSharp.IObjectAllocator";
 
+    /// <summary>The interface a native allocator implements, and that constrains <see cref="HiddenTypeParameter"/> for native classes.</summary>
+    public const string NativeAllocatorInterface = "global::KeenSharp.Native.IAllocator";
+
     /// <summary>The element type an allocator of <paramref name="type"/> serves arrays of, or null: <c>KeenSharp.Pool&lt;E&gt;</c> serves <c>E[]</c>.</summary>
     public static ITypeSymbol? ServedElementType(ITypeSymbol? type)
         => type is INamedTypeSymbol { Name: "Pool", Arity: 1, ContainingNamespace: { Name: "KeenSharp", ContainingNamespace.IsGlobalNamespace: true } } pool
@@ -52,10 +68,25 @@ internal static class Allocators
 
     /// <summary>
     /// Whether <paramref name="type"/> serves objects of owned classes: it implements <c>KeenSharp.IObjectAllocator</c>,
-    /// as the managed <c>Arena</c> does.
+    /// as the managed <c>Arena</c> does, or it is KeenSharp.Native's <c>NativeArena</c>.
     /// </summary>
-    public static bool ServesObjects(ITypeSymbol? type)
-        => type is not null && (IsObjectAllocatorInterface(type) || type.AllInterfaces.Any(IsObjectAllocatorInterface));
+    public static bool ServesObjects(ITypeSymbol? type) => BackingOf(type) != Backings.None;
+
+    /// <summary>What an allocator of <paramref name="type"/> serves objects as: managed objects, native structs, or nothing.</summary>
+    public static Backings BackingOf(ITypeSymbol? type)
+    {
+        if (type is null)
+        {
+            return Backings.None;
+        }
+
+        if (type is INamedTypeSymbol { Name: "NativeArena", Arity: 0, ContainingNamespace: { Name: "Native", ContainingNamespace: { Name: "KeenSharp", ContainingNamespace.IsGlobalNamespace: true } } })
+        {
+            return Backings.Native;
+        }
+
+        return IsObjectAllocatorInterface(type) || type.AllInterfaces.Any(IsObjectAllocatorInterface) ? Backings.Managed : Backings.None;
+    }
 
     private static bool IsObjectAllocatorInterface(ITypeSymbol type)
         => type is INamedTypeSymbol { Name: "IObjectAllocator", Arity: 0, ContainingNamespace: { Name: "KeenSharp", ContainingNamespace.IsGlobalNamespace: true } };

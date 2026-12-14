@@ -30,6 +30,8 @@ internal sealed class OwnershipFacts
     private readonly Dictionary<ISymbol, bool> _fieldCache = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _inProgress = new(SymbolEqualityComparer.Default);
     private HashSet<INamedTypeSymbol>? _arenaClasses;
+    private readonly HashSet<INamedTypeSymbol> _nativeClasses = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, Backings> _callerBackings = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, string> _notArenaClasses = new(SymbolEqualityComparer.Default);
     private bool _computingArenaClasses;
 
@@ -206,6 +208,74 @@ internal sealed class OwnershipFacts
     }
 
     /// <summary>
+    /// Whether <paramref name="type"/> is a native arena class: an arena class allocated from a <c>NativeArena</c>. It is
+    /// lowered to an unmanaged struct in native memory, handled through <c>C*</c> pointers.
+    /// </summary>
+    public bool IsNativeClass(ITypeSymbol? type)
+    {
+        if (!IsArenaClass(type))
+        {
+            return false;
+        }
+
+        return _nativeClasses.Contains(((INamedTypeSymbol)type!).OriginalDefinition);
+    }
+
+    /// <summary>Whether the compilation has any native arena class (the lowered files then need unsafe code).</summary>
+    public bool HasNativeClasses
+    {
+        get
+        {
+            _arenaClasses ??= ComputeArenaClasses();
+            return _nativeClasses.Count > 0;
+        }
+    }
+
+    /// <summary>
+    /// The backings the callers of a <c>uses allocator</c> method give it: an <c>Arena</c>, a <c>NativeArena</c>, or the
+    /// allocator their own callers gave them.
+    /// </summary>
+    public Backings CallerBackings(IMethodSymbol method)
+    {
+        if (!_computingArenaClasses)
+        {
+            _arenaClasses ??= ComputeArenaClasses();
+        }
+
+        return _callerBackings.TryGetValue(method.OriginalDefinition, out var backings) ? backings : Backings.None;
+    }
+
+    /// <summary>The backing of the allocator <paramref name="allocator"/> found at <paramref name="site"/>.</summary>
+    public Backings BackingAt(ObjectAllocator allocator, SyntaxNode site, SemanticModel model)
+    {
+        if (allocator.Kind != ObjectAllocatorKind.Caller)
+        {
+            return Allocators.BackingOf(allocator.Type);
+        }
+
+        return EnclosingFunction(site, model) is { } function ? CallerBackings(function) : Backings.None;
+    }
+
+    /// <summary>The method or local function <paramref name="site"/> is in (not through a lambda), or null.</summary>
+    public static IMethodSymbol? EnclosingFunction(SyntaxNode site, SemanticModel model)
+    {
+        for (var node = site.Parent; node is not null; node = node.Parent)
+        {
+            if (node is MethodDeclarationSyntax or LocalFunctionStatementSyntax)
+            {
+                return model.GetDeclaredSymbol(node) as IMethodSymbol;
+            }
+
+            if (node is AnonymousFunctionExpressionSyntax or BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BaseTypeDeclarationSyntax)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Why an owned class created with an arena in scope can't be an arena class (its drop does something, or its
     /// objects can't be reused), or null when it is one or no arena is in scope where it is created.
     /// </summary>
@@ -237,7 +307,8 @@ internal sealed class OwnershipFacts
         try
         {
             var keenClasses = new List<INamedTypeSymbol>();
-            var allocated = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            var sites = new List<(INamedTypeSymbol Type, ExpressionSyntax Site, SemanticModel Model)>();
+            var calls = new List<(IMethodSymbol Callee, InvocationExpressionSyntax Site, SemanticModel Model)>();
             foreach (var tree in _keenTrees)
             {
                 var model = _compilation.GetSemanticModel(tree);
@@ -252,15 +323,59 @@ internal sealed class OwnershipFacts
                         && IsKeenClassDeclaration(created)
                         && IsServedByObjectAllocator(creation, model))
                     {
-                        allocated.Add(created.OriginalDefinition);
+                        sites.Add((created.OriginalDefinition, creation, model));
+                    }
+                    else if (node is InvocationExpressionSyntax call
+                        && model.GetSymbolInfo(call).Symbol is IMethodSymbol callee
+                        && Allocators.UsesAllocator(callee))
+                    {
+                        calls.Add(((callee.ReducedFrom ?? callee).OriginalDefinition, call, model));
                     }
                 }
             }
 
+            // What each 'uses allocator' method is given: the allocators at its calls, through callers that pass theirs on.
+            for (var changed = true; changed;)
+            {
+                changed = false;
+                foreach (var (callee, site, model) in calls)
+                {
+                    if (Allocators.ResolveObjectAllocator(site, model) is not { } allocator)
+                    {
+                        continue;
+                    }
+
+                    var given = BackingAt(allocator, site, model);
+                    var known = _callerBackings.TryGetValue(callee, out var b) ? b : Backings.None;
+                    if ((known | given) != known)
+                    {
+                        _callerBackings[callee] = known | given;
+                        changed = true;
+                    }
+                }
+            }
+
+            // Which backing each class is allocated with.
+            var allocated = new Dictionary<INamedTypeSymbol, Backings>(SymbolEqualityComparer.Default);
+            foreach (var (type, site, model) in sites)
+            {
+                var backing = Allocators.IsInNewObjectIn((ExpressionSyntax)site)
+                    && site.Parent?.Parent?.Parent is InvocationExpressionSyntax marker
+                        ? Allocators.BackingOf(model.GetTypeInfo(marker.ArgumentList.Arguments[0].Expression).Type)
+                        : Allocators.ResolveObjectAllocator(site, model) is { } allocator ? BackingAt(allocator, site, model) : Backings.None;
+                allocated[type] = (allocated.TryGetValue(type, out var known) ? known : Backings.None) | backing;
+            }
+
             // Each candidate with every class it owns through a field: all of them must be arena classes, or none is.
             var result = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            foreach (var candidate in allocated)
+            foreach (var (candidate, backings) in allocated)
             {
+                if (backings == (Backings.Managed | Backings.Native))
+                {
+                    _notArenaClasses[candidate] = $"'{candidate.Name}' is allocated from both an Arena and a NativeArena, and a class has one representation: an object or a native struct";
+                    continue;
+                }
+
                 var closure = new List<INamedTypeSymbol>();
                 var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default) { candidate };
                 var queue = new Queue<INamedTypeSymbol>([candidate]);
@@ -269,7 +384,7 @@ internal sealed class OwnershipFacts
                 {
                     var type = queue.Dequeue();
                     closure.Add(type);
-                    reason = ArenaIneligibility(type, keenClasses, out var owned);
+                    reason = ArenaIneligibility(type, keenClasses, backings == Backings.Native, out var owned);
                     if (reason is not null && !SymbolEqualityComparer.Default.Equals(type, candidate))
                     {
                         reason = $"it owns a '{type.Name}', and {reason}";
@@ -284,6 +399,10 @@ internal sealed class OwnershipFacts
                 if (reason is null)
                 {
                     result.UnionWith(closure);
+                    if (backings == Backings.Native)
+                    {
+                        _nativeClasses.UnionWith(closure);
+                    }
                 }
                 else
                 {
@@ -294,6 +413,14 @@ internal sealed class OwnershipFacts
             foreach (var type in result)
             {
                 _notArenaClasses.Remove(type);
+            }
+
+            // A class can't be an object for one arena and a native struct for another.
+            foreach (var type in _nativeClasses.Where(t => allocated.TryGetValue(t, out var b) && b == Backings.Managed).ToList())
+            {
+                _notArenaClasses[type] = $"'{type.Name}' is owned by a class allocated from a NativeArena, so it is a native struct, but it is also allocated from an Arena";
+                result.Remove(type);
+                _nativeClasses.Remove(type);
             }
 
             return result;
@@ -310,9 +437,14 @@ internal sealed class OwnershipFacts
     /// Why objects of <paramref name="type"/> can't come from an arena, or null when they can. <paramref name="owned"/> gets
     /// the <c>.ks</c> classes its fields own, which must be arena classes too.
     /// </summary>
-    private string? ArenaIneligibility(INamedTypeSymbol type, List<INamedTypeSymbol> keenClasses, out List<INamedTypeSymbol> owned)
+    private string? ArenaIneligibility(INamedTypeSymbol type, List<INamedTypeSymbol> keenClasses, bool native, out List<INamedTypeSymbol> owned)
     {
         owned = [];
+        if (native && type.IsGenericType)
+        {
+            return $"'{type.Name}' is generic, and a native class can't be (yet)";
+        }
+
         if (type.IsAbstract)
         {
             return $"'{type.Name}' is abstract";
@@ -360,6 +492,10 @@ internal sealed class OwnershipFacts
                     if (IsKeenClassDeclaration(fieldType))
                     {
                         owned.Add(((INamedTypeSymbol)fieldType).OriginalDefinition);
+                    }
+                    else if (native && !field.Type.IsUnmanagedType)
+                    {
+                        return $"'{type.Name}' has the field '{name}' of a managed type ('{field.Type.ToDisplayString()}'), which native memory can't hold";
                     }
                     else if (field.Type is IArrayTypeSymbol && IsOwnedArray(field.AssociatedSymbol ?? field))
                     {

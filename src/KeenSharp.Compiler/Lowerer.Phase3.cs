@@ -49,16 +49,26 @@ internal sealed partial class Lowerer
     /// </summary>
     private ExpressionSyntax? LowerObjectCreation(BaseObjectCreationExpressionSyntax node)
     {
-        if (node.Initializer is not null
-            || Allocators.IsInNewObjectIn(node)
+        if (Allocators.IsInNewObjectIn(node)
             || _model.GetTypeInfo(node).Type is not INamedTypeSymbol type
-            || !_facts.IsArenaClass(type)
-            || Allocators.ResolveObjectAllocator(node, _model) is not { } allocator)
+            || !_facts.IsArenaClass(type))
         {
             return null;
         }
 
-        return LowerArenaNew(node, type, ParseExpression(allocator.Expression), node);
+        var allocator = node.Initializer is null ? Allocators.ResolveObjectAllocator(node, _model) : null;
+        if (allocator is null)
+        {
+            if (_facts.IsNativeClass(type))
+            {
+                Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
+                    $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so every 'new {type.Name}(...)' needs a NativeArena in scope{(node.Initializer is null ? string.Empty : " and no object initializer")}.");
+            }
+
+            return null;
+        }
+
+        return LowerArenaNew(node, type, ParseExpression(allocator.Expression), node, _facts.BackingAt(allocator, node, _model));
     }
 
     /// <summary><c>new(x) C(args)</c>: the object from the allocator <c>x</c>.</summary>
@@ -88,20 +98,31 @@ internal sealed partial class Lowerer
         }
 
         var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
-        return LowerArenaNew(creation, type!, allocator, node) ?? ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
+        var backing = Allocators.BackingOf(_model.GetTypeInfo(allocatorOriginal).Type);
+        return LowerArenaNew(creation, type!, allocator, node, backing) ?? ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
     }
 
     /// <summary>
     /// <c>global::N.C.__KeenNew(ref allocator, args)</c> for an arena class; KEEN010 (and null) for an owned class that
     /// can't come from an arena, which only an explicit <c>new(x) C(...)</c> asks for.
     /// </summary>
-    private ExpressionSyntax? LowerArenaNew(BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol type, ExpressionSyntax allocator, SyntaxNode mapNode)
+    private ExpressionSyntax? LowerArenaNew(BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol type, ExpressionSyntax allocator, SyntaxNode mapNode, Backings backing)
     {
         if (!_facts.IsArenaClass(type))
         {
             var reason = _facts.WhyNotArenaClass(type) ?? $"'{type.Name}' isn't an arena class";
             Report(KeenDiagnostics.KEEN010_NotArenaClass, mapNode,
                 $"'{type.Name}' can't come from an arena: {reason}. An arena frees its objects all at once, without dropping them, and hands them out again. Drop 'new(...)' to allocate it from the heap.");
+            return null;
+        }
+
+        // (No backing: a 'uses allocator' method no call gives an allocator; KEEN009 is reported at those calls.)
+        var expected = _facts.IsNativeClass(type) ? Backings.Native : Backings.Managed;
+        if (backing != Backings.None && backing != expected)
+        {
+            Report(KeenDiagnostics.KEEN010_NotArenaClass, mapNode, expected == Backings.Native
+                ? $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), and the allocator here serves managed objects."
+                : $"'{type.Name}' is a managed object (it is allocated from an Arena elsewhere), and the allocator here is a NativeArena.");
             return null;
         }
 
@@ -181,8 +202,17 @@ internal sealed partial class Lowerer
     /// <c>ref __TKeenAlloc __keenAlloc</c>, after <c>this</c> on an extension method.
     /// </summary>
     private (TypeParameterListSyntax TypeParameters, ParameterListSyntax Parameters, SyntaxList<TypeParameterConstraintClauseSyntax> Constraints)
-        UsesAllocatorSignature(SyntaxToken identifier, TypeParameterListSyntax? typeParameters, ParameterListSyntax parameters, SyntaxList<TypeParameterConstraintClauseSyntax> constraints, bool isExtension)
+        UsesAllocatorSignature(SyntaxToken identifier, TypeParameterListSyntax? typeParameters, ParameterListSyntax parameters, SyntaxList<TypeParameterConstraintClauseSyntax> constraints, bool isExtension, IMethodSymbol? symbol)
     {
+        // The allocator's interface: native when its callers give it a NativeArena.
+        var backings = symbol is null ? Backings.None : _facts.CallerBackings(symbol);
+        if (backings == (Backings.Managed | Backings.Native))
+        {
+            _diagnostics.Add(Diagnostic.Create(KeenDiagnostics.KEEN010_NotArenaClass, _source.ToOriginalLocation(identifier.Span),
+                $"'{identifier.ValueText}' uses its caller's allocator, and its callers give it both an Arena and a NativeArena: the classes it allocates have one representation, an object or a native struct."));
+        }
+
+        var allocatorInterface = backings == Backings.Native ? Allocators.NativeAllocatorInterface : Allocators.ObjectAllocatorInterface;
         var hiddenType = TypeParameter(Allocators.HiddenTypeParameter);
         typeParameters = typeParameters is null
             ? TypeParameterList(SingletonSeparatedList(hiddenType))
@@ -204,7 +234,7 @@ internal sealed partial class Lowerer
             .WithCloseParenToken(close.WithTrailingTrivia(Space));
 
         var clause = ((MethodDeclarationSyntax)ParseMemberDeclaration(
-            "void M() where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.ObjectAllocatorInterface + " { }")!).ConstraintClauses[0];
+            "void M() where " + Allocators.HiddenTypeParameter + " : struct, " + allocatorInterface + " { }")!).ConstraintClauses[0];
         if (constraints.Count == 0)
         {
             clause = clause.WithTrailingTrivia(close.TrailingTrivia);
@@ -223,14 +253,14 @@ internal sealed partial class Lowerer
     private MethodDeclarationSyntax LowerUsesAllocatorMethod(MethodDeclarationSyntax node, MethodDeclarationSyntax visited, IMethodSymbol symbol)
     {
         visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
-        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, symbol.IsExtensionMethod);
+        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, symbol.IsExtensionMethod, symbol);
         return visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
     }
 
-    private LocalFunctionStatementSyntax LowerUsesAllocatorFunction(LocalFunctionStatementSyntax node, LocalFunctionStatementSyntax visited)
+    private LocalFunctionStatementSyntax LowerUsesAllocatorFunction(LocalFunctionStatementSyntax node, LocalFunctionStatementSyntax visited, IMethodSymbol symbol)
     {
         visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
-        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, isExtension: false);
+        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, isExtension: false, symbol);
         return visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
     }
 

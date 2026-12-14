@@ -634,7 +634,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         }
 
         return _model.GetDeclaredSymbol(node) is IMethodSymbol symbol && Allocators.UsesAllocator(symbol)
-            ? LowerUsesAllocatorFunction(node, visited)
+            ? LowerUsesAllocatorFunction(node, visited, symbol)
             : visited;
     }
 
@@ -879,10 +879,21 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     }
 
     public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
-        => LowerArenaClass(node, LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitClassDeclaration(node)!));
+    {
+        var visited = (ClassDeclarationSyntax)base.VisitClassDeclaration(node)!;
+        if (_model.GetDeclaredSymbol(node) is { } symbol && _facts.IsNativeClass(symbol))
+        {
+            return LowerNativeClass(node, visited, symbol);
+        }
+
+        return AddUnsafe(node, LowerArenaClass(node, LowerOwnedType(node, visited)));
+    }
 
     public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
-        => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitStructDeclaration(node)!);
+        => AddUnsafe(node, LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitStructDeclaration(node)!));
+
+    public override SyntaxNode? VisitRecordDeclaration(RecordDeclarationSyntax node)
+        => AddUnsafe(node, (TypeDeclarationSyntax)base.VisitRecordDeclaration(node)!);
 
     /// <summary>Rule 5 for an owned <c>.ks</c> class or struct: <c>[Owned]</c>, <c>IDisposable</c> and the compiler-written <c>Dispose</c>.</summary>
     private TypeDeclarationSyntax LowerOwnedType(TypeDeclarationSyntax node, TypeDeclarationSyntax visited)

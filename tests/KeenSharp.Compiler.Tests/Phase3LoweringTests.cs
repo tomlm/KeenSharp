@@ -368,6 +368,152 @@ public class Phase3LoweringTests
         Assert.Contains("'Outer' can't come from an arena: it owns a 'Holder', and 'Holder' owns 'stream'", error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    // -----------------------------------------------------------------------------------------------------------------
+    // The native backing: an owned class from a NativeArena is a struct in native memory, handled by pointer
+    // -----------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_Tree_From_A_NativeArena_Is_A_Struct_Behind_Pointers()
+    {
+        var (built, result) = await RunAsync(TreeNode.Replace("class TreeNode", "class TreeNode") + """
+            public static class T
+            {
+                public static string Run()
+                {
+                    var checks = new List<int>();
+                    {
+                        using new KeenSharp.Native.NativeArena();
+                        checks.Add(TreeNode.BottomUpTree(6).ItemCheck());
+                    }
+
+                    for (int depth = 2; depth <= 6; depth += 2)
+                    {
+                        int check = 0;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            using new KeenSharp.Native.NativeArena();
+                            check += TreeNode.BottomUpTree(depth).ItemCheck();
+                        }
+
+                        checks.Add(check);
+                    }
+
+                    return string.Join(" ", checks);
+                }
+            }
+            """);
+        Assert.Equal("127 28 124 508", result);
+        var text = built.Text;
+        Assert.Contains("unsafe struct TreeNode", text);
+        Assert.Contains("TreeNode* left, right;", text);
+        Assert.Contains("public static TreeNode* BottomUpTree<__TKeenAlloc>(ref __TKeenAlloc __keenAlloc, int depth) where __TKeenAlloc : struct, global::KeenSharp.Native.IAllocator", text);
+        Assert.Contains("left == null ? 1 : 1 + left->ItemCheck() + right->ItemCheck()", text);
+        Assert.Contains("global::KeenSharp.Native.Allocator.New<global::TreeNode, __TKeenAlloc>(ref __keenAlloc)", text);
+        Assert.Contains("__keenAlloc1.Reset();", text);
+    }
+
+    [Fact]
+    public async Task Native_Handles_Work_Through_Fields_Locals_This_And_Initializers()
+    {
+        var (built, result) = await RunAsync("""
+            class Node
+            {
+                public int Value = 10;
+                public Node? Next;
+                public Node? Self;
+
+                public Node(int value, Node? next)
+                {
+                    Value += value;
+                    Next = next;
+                    Self = this;
+                }
+
+                public Node(int value) : this(value, null)
+                {
+                }
+
+                public int Sum() => Next is not null ? Value + Next.Sum() : Value;
+
+                public bool PointsAtItself => Self == this;
+            }
+
+            public static class T
+            {
+                public static string Run()
+                {
+                    using KeenSharp.Native.NativeArena arena = new();
+                    Node last = new Node(1);
+                    Node? first = new Node(2, last);
+                    var other = new(arena) Node(3, first);
+                    return $"{other.Sum()} {first!.Next!.Value} {last.PointsAtItself} {other.Next == first}";
+                }
+            }
+            """);
+        Assert.Equal("36 11 True True", result);
+        Assert.Contains("Self = ((global::Node*)global::System.Runtime.CompilerServices.Unsafe.AsPointer(ref this));", built.Text);
+    }
+
+    [Fact]
+    public void A_Native_Class_Needs_A_NativeArena_For_Every_New()
+    {
+        var result = Keen.Lower(Prelude + """
+            class Node
+            {
+                public int Value;
+                public Node(int value) { Value = value; }
+            }
+
+            public static class T
+            {
+                public static int Run()
+                {
+                    using new KeenSharp.Native.NativeArena();
+                    var a = new Node(1);
+                    var b = MakeOnHeap();
+                    return a.Value + b.Value;
+                }
+
+                static Node MakeOnHeap() => new Node(2);
+            }
+            """);
+        var error = Assert.Single(result.Diagnostics);
+        Assert.Equal("KEEN010", error.Id);
+        Assert.Contains("'Node' is a struct in native memory", error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void A_Class_From_Both_Backings_Or_With_Managed_Fields_Is_Not_Native()
+    {
+        var result = Keen.Lower(Prelude + """
+            class Named
+            {
+                public string Name;
+                public Named(string name) { Name = name; }
+            }
+
+            class Both
+            {
+                public int Value;
+            }
+
+            public static class T
+            {
+                public static void Run()
+                {
+                    using KeenSharp.Native.NativeArena native = new();
+                    using Arena managed = new();
+                    var a = new(native) Named("a");
+                    var b = new(native) Both();
+                    var c = new(managed) Both();
+                }
+            }
+            """);
+        var messages = result.Diagnostics.Select(d => d.Id + ": " + d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        Assert.Contains(messages, m => m.StartsWith("KEEN010", System.StringComparison.Ordinal) && m.Contains("'Named' has the field 'Name' of a managed type", System.StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.StartsWith("KEEN010", System.StringComparison.Ordinal) && m.Contains("'Both' is allocated from both an Arena and a NativeArena", System.StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_Class_Whose_Drop_Does_Something_Comes_From_The_Heap_In_An_Arena_Scope()
     {
