@@ -23,7 +23,6 @@ public class Connection
 
 public static class TakeSample
 {
-    [AllowGC("sample driver: creates a connection and prints")]
     public static void Run()
     {
         Console.WriteLine("#5 take: move out of a field, leaving it empty");

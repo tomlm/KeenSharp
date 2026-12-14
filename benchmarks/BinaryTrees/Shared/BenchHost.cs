@@ -21,7 +21,7 @@ namespace BinaryTrees;
 /// The output is written with <c>\n</c> line endings on every OS so it matches the reference byte for byte
 /// (<c>Console.WriteLine</c> would write <c>\r\n</c> on Windows).
 /// </remarks>
-[AllowGC("benchmark harness: command line, output and the --stats line, outside the measured kernel")]
+[AllocationFree(false)] // the benchmark harness: command line, output and the --stats line, outside the measured kernel
 internal static class BenchHost
 {
     public const int MinDepth = 4;

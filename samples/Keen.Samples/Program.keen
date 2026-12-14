@@ -1,11 +1,9 @@
 using System;
-using KeenSharp;
 
 namespace Keen.Samples;
 
 public static class Program
 {
-    [AllowGC("sample driver: prints")]
     public static int Main()
     {
         DropSample.Run();

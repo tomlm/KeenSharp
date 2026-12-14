@@ -4,14 +4,14 @@
     The milestone 1 spike's native-pool variant: the baseline's shape (a ring of line objects) with every line a
     NativeLease<BufferCell> rented from a KeenSharp.Native NativePool<BufferCell>, and the ring itself in native memory.
     This is what Keen#'s 'class Line' with a class-scoped 'using new NativePool<Line>(...)' lowers to.
-    [assembly: NoGC], strict Patina, verified after every build. CellBuffer.Pooled is the same shape over the managed
-    default, KeenSharp.Core's Pool<T>.
+    Native backing, strict Patina, and [assembly: AllocationFree] checked by the opt-in allocation check after every
+    build. CellBuffer.Pooled is the same shape over the managed default, KeenSharp.Core's Pool<T>.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>CellBuffer.NativePooled</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>
   </PropertyGroup>
 
   <ItemGroup>

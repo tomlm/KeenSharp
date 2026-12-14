@@ -1,5 +1,5 @@
 using KeenSharp;
 
-[assembly: PooledGC]
+[assembly: AllocationFree]
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BinaryTrees.Tests")]

@@ -1,4 +1,4 @@
-// binary-trees at the NoGC level: binarytrees.keen with `using new NativeArena()`, lowered by hand as the Keen#
+// binary-trees with native backing: binarytrees.keen with `using new NativeArena()`, lowered by hand as the Keen#
 // compiler should lower it with a native allocator in scope. Comments name the Keen# construct each piece comes from.
 //
 // How it allocates: design.md's "owned class with a native allocator in scope → struct handle over native memory".
@@ -58,15 +58,15 @@ public static unsafe class Program
 {
     private const int MinDepth = BenchHost.MinDepth;
 
-    [AllowGC("process entry: the harness delegate")]
+    [AllocationFree(false)] // process entry: the harness delegate
     public static int Main(string[] args) => BenchHost.Execute("nogc", args, Run);
 
     /// <summary>
-    /// Main's body. Its tasks, closures and output are the Keen# <c>gc { }</c> block: setup and output, once.
+    /// Main's body: thread setup and output, once per run, so it may allocate and is left out of the allocation check.
     /// The trees are built by <see cref="StretchCheck"/>, <see cref="Worker"/> and <see cref="LongLivedTree"/>,
-    /// which the verifier checks.
+    /// which the allocation check covers.
     /// </summary>
-    [AllowGC("gc { }: thread setup and output, once per run")]
+    [AllocationFree(false)]
     public static void Run(int n, int workers, TextWriter output)
     {
         int maxDepth = BenchHost.MaxDepth(n);
