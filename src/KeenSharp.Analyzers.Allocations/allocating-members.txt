@@ -78,3 +78,8 @@ System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1::AwaitUnsafeOnComp
 # their pool is recognized. Rent arrays from ArrayPool<T>, or leases from KeenSharp.Pool<T>, instead.
 System.Buffers.MemoryPool`1::Rent
 CommunityToolkit.HighPerformance.Buffers.MemoryOwner`1::Allocate
+
+# Keen# owned arrays with no allocator in scope: `new T[n]` lowers to these, which allocate a GC array, as in C#.
+# (With a Pool<T> in scope it lowers to new OwnedArray<T>(pool.New(n)) instead, which is allocation-free.)
+KeenSharp.OwnedArray`1::New
+KeenSharp.OwnerArray`1::New

@@ -9,20 +9,19 @@ namespace KeenSharp;
 
 /// <summary>
 /// An owned array: what a Keen# <c>T[]</c> lowers to when its elements are not owned (Keen# lowering rule 6). It holds
-/// an array rented from <see cref="ArrayPool{T}.Shared"/>, or a buffer from a <see cref="Pool{T}"/> lease, and
-/// disposing it gives the array back to where it came from.
+/// a buffer from a <see cref="Pool{T}"/> lease, and disposing it gives the buffer back; or, when no allocator was in
+/// scope, an ordinary GC array (<see cref="New"/>), which disposing simply lets go of, as in C#.
 /// </summary>
 /// <remarks>
 /// <para>
 /// It reads like an array: <see cref="Length"/>, a <c>ref</c> indexer, <see cref="Span"/>, <see cref="AsSpan(int, int)"/>,
-/// ranges (<c>a[1..3]</c>, through <see cref="Slice"/>) and <c>foreach</c> (by <c>ref</c> too). The rented array may be
+/// ranges (<c>a[1..3]</c>, through <see cref="Slice"/>) and <c>foreach</c> (by <c>ref</c> too). A pool's buffer may be
 /// longer than <see cref="Length"/>; only the first <see cref="Length"/> elements are reachable, and they start zeroed,
 /// like a new array.
 /// </para>
 /// <para>
 /// An owned value: dispose it exactly once, and move it rather than copying it (Patina reports copies, PAT010). A
-/// pool-backed array is guarded against a double return like any <see cref="Lease{T}"/>; an array from
-/// <see cref="ArrayPool{T}.Shared"/> relies on the ownership rules alone. It implements <see cref="IMemoryOwner{T}"/>,
+/// pool-backed array is guarded against a double return like any <see cref="Lease{T}"/>. It implements <see cref="IMemoryOwner{T}"/>,
 /// so <see cref="Memory{T}"/>-based APIs can borrow it, and code that takes an <see cref="IMemoryOwner{T}"/> can own it.
 /// </para>
 /// </remarks>
@@ -33,7 +32,7 @@ public struct OwnedArray<T> : IMemoryOwner<T>
     [Owns]
     private T[]? _array;
 
-    // The pool the array came from, with its lease bookkeeping; null for an array from ArrayPool<T>.Shared.
+    // The pool the array came from, with its lease bookkeeping; null for a GC array from New.
     private PoolState<T>? _pool;
     private int _length;
     private int _slot;
@@ -54,16 +53,15 @@ public struct OwnedArray<T> : IMemoryOwner<T>
     }
 
     /// <summary>
-    /// An array of <paramref name="length"/> zeroed elements rented from <see cref="ArrayPool{T}.Shared"/>: what
-    /// <c>new T[n]</c> lowers to when no allocator in scope serves <c>T[]</c>.
+    /// A new GC array of <paramref name="length"/> zeroed elements: what <c>new T[n]</c> lowers to when no allocator in
+    /// scope serves <c>T[]</c>. It allocates on the GC heap, exactly like the C# it replaces; disposing it lets go of
+    /// the array and the GC reclaims it.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
-    public static OwnedArray<T> Rent(int length)
+    public static OwnedArray<T> New(int length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        var array = ArrayPool<T>.Shared.Rent(length);
-        array.AsSpan(0, length).Clear();
-        return new OwnedArray<T>(array, length);
+        return new OwnedArray<T>(new T[length], length);
     }
 
     /// <summary>Whether the array holds memory (false for a default or disposed array).</summary>
@@ -109,7 +107,9 @@ public struct OwnedArray<T> : IMemoryOwner<T>
     /// <summary>Enumerates the elements, by reference, with no allocation.</summary>
     public readonly Span<T>.Enumerator GetEnumerator() => Span.GetEnumerator();
 
-    /// <summary>Gives the array back to the pool it came from. Safe to call twice on the same value.</summary>
+    /// <summary>
+    /// Gives a pool's buffer back to its pool, or lets go of a GC array. Safe to call twice on the same value.
+    /// </summary>
     /// <exception cref="InvalidOperationException">A pool-backed buffer was already returned through a copy.</exception>
     public void Dispose()
     {
@@ -123,13 +123,7 @@ public struct OwnedArray<T> : IMemoryOwner<T>
         _array = null;
         _pool = null;
         _length = 0;
-        if (pool is not null)
-        {
-            pool.Return(_slot, _generation, array);
-            return;
-        }
-
-        ArrayPool<T>.Shared.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        pool?.Return(_slot, _generation, array);
     }
 
     [DoesNotReturn]
@@ -176,12 +170,12 @@ public struct OwnerArray<[MoveSafe] T> : IDisposable
 #pragma warning restore PAT026
 
     /// <summary>
-    /// An array of <paramref name="length"/> empty elements rented from <see cref="ArrayPool{T}.Shared"/>: what
-    /// <c>new T[n]</c> lowers to when no allocator in scope serves <c>T[]</c>.
+    /// A new GC array of <paramref name="length"/> empty elements: what <c>new T[n]</c> lowers to when no allocator in
+    /// scope serves <c>T[]</c>. Disposing it drops the elements and lets go of the array.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
 #pragma warning disable PAT026 // see _items
-    public static OwnerArray<T> Rent(int length) => new(OwnedArray<T>.Rent(length));
+    public static OwnerArray<T> New(int length) => new(OwnedArray<T>.New(length));
 #pragma warning restore PAT026
 
     /// <summary>Whether the array holds memory (false for a default or disposed array).</summary>
@@ -216,7 +210,7 @@ public struct OwnerArray<[MoveSafe] T> : IDisposable
     /// <summary>Enumerates the elements, by reference, with no allocation.</summary>
     public readonly Span<T>.Enumerator GetEnumerator() => _items.Span.GetEnumerator();
 
-    /// <summary>Drops every element, in index order, then gives the array back. Safe to call twice on the same value.</summary>
+    /// <summary>Drops every element, in index order, then gives the array back (or lets go of a GC array). Safe to call twice on the same value.</summary>
     public void Dispose()
     {
         var items = _items.Span;

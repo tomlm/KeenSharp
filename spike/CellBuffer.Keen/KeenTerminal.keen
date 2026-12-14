@@ -45,6 +45,9 @@ public unsafe struct KeenTerminal
     private int _scrollBottom;
     private long _trimmedLines;
 
+    // new Line[n] with no allocator in scope is a GC array (design.md, "Arrays follow using new"), so building the ring
+    // allocates: once here, and again on a resize that changes the ring's size. Line buffers still come from the pool.
+    [AllocationFree(false)]
     public KeenTerminal(int cols, int rows, int scrollback)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cols);
@@ -517,6 +520,7 @@ public unsafe struct KeenTerminal
     /// cells, oldest first, truncating or padding each line; then the old ring drops (returning the old buffers) and
     /// the old pool after it.
     /// </summary>
+    [AllocationFree(false)]
     private void Rebuild(int capacity, int width)
     {
         var count = Math.Min(_length, capacity);
@@ -551,6 +555,7 @@ public unsafe struct KeenTerminal
     /// Changes the ring to <paramref name="capacity"/> lines, keeping the newest lines that fit, oldest first. Only the
     /// lines move: each keeps its buffer. The lines that don't fit drop with the old ring.
     /// </summary>
+    [AllocationFree(false)]
     private void Relinearize(int capacity)
     {
         var count = Math.Min(_length, capacity);

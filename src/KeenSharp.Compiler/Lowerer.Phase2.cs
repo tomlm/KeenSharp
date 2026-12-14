@@ -16,8 +16,8 @@ namespace KeenSharp.Compiler;
 ///   <item>Rule 7: allocator declarations (<c>using new Pool&lt;T&gt;(...)</c>, <c>using Pool&lt;T&gt; name = ...</c>) become
 ///   owned fields or locals, dropped after everything else in their scope.</item>
 ///   <item>Rule 8: <c>new T[n]</c> where an owned array is expected lowers to <c>new OwnedArray&lt;T&gt;(alloc.New(n))</c>
-///   for the nearest allocator serving <c>T[]</c> (<c>new(x) T[n]</c> names it), or to <c>OwnedArray&lt;T&gt;.Rent(n)</c>
-///   (<c>ArrayPool&lt;T&gt;.Shared</c>) when none does.</item>
+///   for the nearest allocator serving <c>T[]</c> (<c>new(x) T[n]</c> names it), or to <c>OwnedArray&lt;T&gt;.New(n)</c>
+///   (a GC array, as in C#) when none does.</item>
 ///   <item>Rule 10: a consuming method (<c>move this</c>) drops its receiver when it returns, unless it returns <c>this</c>.</item>
 /// </list>
 /// </summary>
@@ -209,7 +209,7 @@ internal sealed partial class Lowerer
 
     /// <summary>
     /// <c>new T[n]</c> as an owned array: <c>new OwnedArray&lt;T&gt;(alloc.New(n))</c> with an allocator (explicit, or the
-    /// nearest one serving <c>T[]</c>), <c>OwnedArray&lt;T&gt;.Rent(n)</c> without one. <paramref name="mapNode"/> is the
+    /// nearest one serving <c>T[]</c>), <c>OwnedArray&lt;T&gt;.New(n)</c> (a GC array) without one. <paramref name="mapNode"/> is the
     /// node the result replaces (the creation, or the <c>new(x)</c> marker call).
     /// </summary>
     private ExpressionSyntax LowerArrayCreation(
@@ -253,7 +253,7 @@ internal sealed partial class Lowerer
         }
         else
         {
-            var template = ParseExpression("__A.Rent(__N)");
+            var template = ParseExpression("__A.New(__N)");
             result = template.ReplaceNodes(
                 [Placeholder(template, "__A"), Placeholder(template, "__N")],
                 (original, _) => original.Identifier.ValueText == "__A" ? lowered : size);

@@ -11,14 +11,9 @@ namespace KeenSharp.Core.Tests;
 public class OwnedArrayTests
 {
     [Fact]
-    public void Rent_Gives_Zeroed_Elements_Of_The_Requested_Length()
+    public void New_Gives_A_GC_Array_Of_Zeroed_Elements_Of_The_Requested_Length()
     {
-        // Dirty an array in the shared pool first: a rented array must still come back zeroed.
-        var dirty = ArrayPool<int>.Shared.Rent(10);
-        dirty.AsSpan().Fill(7);
-        ArrayPool<int>.Shared.Return(dirty);
-
-        using var array = OwnedArray<int>.Rent(10);
+        using var array = OwnedArray<int>.New(10);
         Assert.True(array.IsAllocated);
         Assert.Equal(10, array.Length);
         Assert.Equal(10, array.Span.Length);
@@ -29,7 +24,7 @@ public class OwnedArrayTests
     [Fact]
     public void Reads_Like_An_Array()
     {
-        using var array = OwnedArray<int>.Rent(5);
+        using var array = OwnedArray<int>.New(5);
         for (var i = 0; i < array.Length; i++)
         {
             array[i] = i * 10;
@@ -58,9 +53,10 @@ public class OwnedArrayTests
     }
 
     [Fact]
-    public void Indexing_Past_The_Length_Throws_Even_When_The_Rented_Array_Is_Longer()
+    public void Indexing_Past_The_Length_Throws_Even_When_The_Pool_Buffer_Is_Longer()
     {
-        var array = OwnedArray<byte>.Rent(3); // ArrayPool rounds up to 16
+        using var pool = new Pool<byte>(capacity: 1, slotLength: 16);
+        var array = new OwnedArray<byte>(pool.New(3)); // the slot holds 16
         try
         {
             var threw = false;
@@ -84,7 +80,7 @@ public class OwnedArrayTests
     [Fact]
     public void Dispose_Empties_The_Array_And_Is_Safe_Twice()
     {
-        var array = OwnedArray<int>.Rent(4);
+        var array = OwnedArray<int>.New(4);
         array.Dispose();
         Assert.False(array.IsAllocated);
         Assert.Equal(0, array.Length);
@@ -95,7 +91,7 @@ public class OwnedArrayTests
     [Fact]
     public void Is_An_IMemoryOwner()
     {
-        IMemoryOwner<char> owner = OwnedArray<char>.Rent(3);
+        IMemoryOwner<char> owner = OwnedArray<char>.New(3);
         using (owner)
         {
             owner.Memory.Span[0] = 'k';
@@ -146,7 +142,7 @@ public class OwnedArrayTests
     public void An_Owner_Array_Drops_Every_Element_Then_Returns_Its_Buffer()
     {
         var log = new List<string>();
-        var array = OwnerArray<Probe>.Rent(3);
+        var array = OwnerArray<Probe>.New(3);
         array[0] = new Probe(log, "a");
         array[2] = new Probe(log, "c");
         array.Dispose();
@@ -161,7 +157,7 @@ public class OwnedArrayTests
     public void An_Owner_Array_Of_Structs_Drops_Them_Without_Boxing()
     {
         using var pool = new Pool<byte>(capacity: 3, slotLength: 4);
-        var array = OwnerArray<Lease<byte>>.Rent(2);
+        var array = OwnerArray<Lease<byte>>.New(2);
         array[0] = pool.New();
         array[1] = pool.New();
         Assert.Equal(2, pool.InUse);

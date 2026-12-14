@@ -67,14 +67,14 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
    reverse declaration order. Allocators are dropped after the values allocated from them, as design.md requires.
 6. **Owned arrays** lower to `global::KeenSharp.OwnedArray<T>` (elements not owned) or
    `global::KeenSharp.OwnerArray<T>` (elements owned; `Dispose` drops each one through a constrained call, with no
-   boxing). Both are new `KeenSharp.Core` structs over an array rented from `ArrayPool<T>.Shared` or a pool lease. They
+   boxing). Both are new `KeenSharp.Core` structs over a pool lease or, with no allocator, a plain GC array. They
    expose `Length`, a `ref` indexer, `Span` and `AsSpan(start, length)`, so typical array code reads the same.
 7. **Allocator declarations:**
    - In a class body they become fields: `[Owns] private readonly Pool<T> __alloc0`, or the given name.
    - In a block they become locals, dropped at the end of the block (rule 3), after everything allocated from them.
 8. **`new` resolution:** `new T[n]` with an allocator serving `T[]` in scope lowers to `alloc.New(n)`, wrapped as an
    owned array. Resolution order follows design.md: an explicit `new(x)`, then the innermost block allocator, then
-   class allocators, otherwise the default. The default for owned arrays is `ArrayPool<T>.Shared`.
+   class allocators, otherwise the default. With no allocator, `new T[n]` is a GC array, as in C# (`OwnedArray<T>.New(n)`, which disposing simply lets go of).
    - **Library change:** `Pool<T>.New(int length)` returns a lease of `length <= SlotLength` elements.
 9. *(Removed Dec 14, 2026.)* `gc { ... }` lowered to `Gc.Begin()`/`Gc.End()` markers that the allocation verifier
    exempted. It left the language with allocation verification ([plan.md](plan.md), decision 7).
@@ -107,7 +107,7 @@ C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
 | --- | --- |
 | `IDisposable` is drop | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. Disposable parameters borrow. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
 | `Span<T>`, `ReadOnlySpan<T>`, `in`, `ref` are borrows | Already true: spans are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
-| Arrays follow `using new` | Phase 2 (rule 8): with a `Pool<T>` in scope, `new T[n]` comes from it. Without an allocator, design.md now says a GC array, as in C#; phase 2 as built rents an owned array from `ArrayPool<T>.Shared` instead (see [Phase 2 as built](#phase-2-as-built)) |
+| Arrays follow `using new` | Phase 2 (rule 8): with a `Pool<T>` in scope, `new T[n]` comes from it. Without an allocator it is a GC array, as in C#: `OwnedArray<T>.New(n)`, which the allocation analyzer reports (KS004) in marked code. (Until Dec 14, 2026 it was rented from `ArrayPool<T>.Shared`.) |
 | BCL calls are checked through annotation packs | Milestone 4 (interop). Until then, BCL methods are treated as Patina treats them today |
 | `in string` borrows (`BorrowedTextHandler`) | Milestone 3 (core library) |
 | `IMemoryOwner<T>` / `Memory<T>` in both directions | After v1 in design.md. Phase 2 already has `OwnedArray<T>` implement `IMemoryOwner<T>`, and an `IMemoryOwner<T>` from C# is owned through the `IDisposable` rule |
@@ -303,11 +303,19 @@ job (`Pooled` and `Keen` only). This laptop varies 20–30% between runs; compar
 | --- | --- | --- | --- | --- |
 | Print a full screen (short job) | 37.9 µs | 35.4 µs | 33.8 µs | 0 |
 | Erase the screen (short job) | 27.5 µs | 22.4 µs | 24.0 µs | 0 |
-| Resize 240×67 → 200×50 → back, full scrollback (short job) | 1,557 µs, 8.9 MB | 102.6 µs, 24 B | 113.4 µs, 12 B | 12 B |
+| Resize 240×67 → 200×50 → back, full scrollback (short job) | 1,557 µs, 8.9 MB | 102.6 µs, 24 B | 113.4 µs, 12 B | 99 KB since Dec 14 (see below) |
 | Scroll at capacity (default job) | | 295.3 ns | 252.0 ns | 0 |
 | Region scroll, rows 1–65 (default job) | 1,036 ns (short), 4,896 B | 1,009 ns | 1,163 ns (+15%) | 0 |
 | Scroll down (default job) | 1,409 ns (short), 4,896 B | 1,111 ns | 1,212 ns (+9%) | 0 |
 | Scroll while scrollback fills (monitoring job, 20 single shots) | 2.2 µs, 4.75 KB/line | 1.8 µs, 5.02 KB/line | 2.2 µs, 5.02 KB/line | 5.02 KB/line (arrays rented the first time, as `Pooled`) |
+
+**Since Dec 14, 2026, the ring is a GC array.** `new T[n]` with no allocator in scope now means a GC array, as in C#
+(design.md, "How .NET types fit the ownership model"), rather than one rented from `ArrayPool<T>.Shared`. The
+terminal's line ring has no allocator, since a `Pool<T>` has a fixed slot length and can't serve a ring whose size
+changes. So the constructor and the two ring-resizing members allocate it and are marked `[AllocationFree(false)]`.
+Line buffers still come from the pool. A resize cycle now allocates about 99 KB (two rings), against `Pooled`'s 24 B
+(a short-job rerun: `Pooled` 158.5 µs, `Keen` 126.6 µs, `NativePooled` 100.7 µs, all within this job's error).
+`KeenAllocationTests` checks that resizes allocate only the rings. Every other row is unchanged.
 
 Allocations are the same as the hand-written version in every row: nothing in steady state, and the same first-time
 array rents while scrollback fills (the resize row's 12–24 B is BenchmarkDotNet's measurement floor). Print, erase,
@@ -328,14 +336,14 @@ recover most of it, and is a compiler optimization left for later.
 | 7 | `using Pool<byte> bytes = new(4, 64);` (class body) | `[global::Patina.Owns] Pool<byte> bytes = new(4, 64);` |
 | 7 | `using new Pool<int>(2, 4);` (block) | `var __keenAlloc0 = new Pool<int>(2, 4); try { ... } finally { __keenAlloc0.Dispose(); }` |
 | 8 | `var a = new int[n];` (a `Pool<int>` in scope) | `var a = new global::KeenSharp.OwnedArray<int>(__keenAlloc0.New(n));` |
-| 8 | `_lines = new Line[n];` (nothing serves `Line[]`) | `global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.Rent(n));` |
+| 8 | `_lines = new Line[n];` (nothing serves `Line[]`) | `global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.New(n));` |
 | 8 | `var b = new(other) long[4];` | `var b = new global::KeenSharp.OwnedArray<long>(other.New(4));` |
 | 4 | `items[i] = new Res("b");`, `LineAt(i) = default;` | `global::KeenSharp.Drop.Replace(ref items[i], new Res("b"));`, `global::KeenSharp.Drop.Replace(ref LineAt(i), default);` |
 | 1 | `lines[i] = take LineAt(j);` | `global::KeenSharp.Drop.Replace(ref lines[i], global::Patina.Own.Take(ref LineAt(j)));` |
 | 10 | `public Request Build(move this) => new Request(take _body);` | `public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
 | 10 | `public B Url(move this, string u) { _url = u; return this; }` | `var __keenKeep = false; try { ...; { __keenKeep = true; return this; } } finally { if (!__keenKeep) this.Dispose(); }` |
 
-`KeenSharp.Core` gained `OwnedArray<T>` (an `[Owned]` struct over an array from `ArrayPool<T>.Shared` or a `Pool<T>`
+`KeenSharp.Core` gained `OwnedArray<T>` (an `[Owned]` struct over a GC array or a `Pool<T>`
 lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked `ref` indexer, `Span`, `Memory`,
 `AsSpan()`, `AsSpan(start)`, `AsSpan(start, length)`, `Slice` for ranges, a `Span<T>.Enumerator` for `foreach`;
 `IMemoryOwner<T>`), `OwnerArray<T>` (the same over owned elements; `Dispose` drops each element with

@@ -220,7 +220,7 @@ public class LoweredShapeTests
     [InlineData("[global::Patina.Owns] Pool<int> __keenAlloc0 = new Pool<int>(capacity: 4, slotLength: 8);")]
     [InlineData("[global::Patina.Owns] Pool<byte> bytes = new(capacity: 4, slotLength: 64);")]
     // Rule 8: new T[n] by scope: the class allocator serving int[], the default for Line[], an explicit one.
-    [InlineData("global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.Rent(n));")]
+    [InlineData("global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.New(n));")]
     [InlineData("global::KeenSharp.Drop.Replace(ref _counts, new global::KeenSharp.OwnedArray<int>(this.__keenAlloc0.New(n)));")]
     [InlineData("var copy = new global::KeenSharp.OwnedArray<byte>(bytes.New(source.Length));")]
     [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, new global::KeenSharp.OwnedArray<byte>(this.bytes.New(n)));")]
