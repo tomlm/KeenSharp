@@ -1,4 +1,4 @@
-# KeenSharp
+# Keen#
 
 **Keen#: C#, without a net.** A GC-free dialect of C# that compiles to ordinary .NET assemblies. Memory is
 owned, borrowed and dropped under Rust-style rules the compiler checks, with scopes standing in for lifetime
