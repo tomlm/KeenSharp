@@ -1,11 +1,11 @@
 # Keen#
 
-**Keen#: memory-efficient code without the memory management.** C# without the garbage. Keen# is C# plus two
-keywords, `move` and `take`, and one allocation construct, `using new` (with `new(x)` for an allocator the scope
-doesn't own). The compiler checks ownership and lifetimes Rust-style (scopes stand in for lifetime annotations),
-writes the bookkeeping (drops, `try/finally`, struct closures), and routes `new` to the allocator in scope. By
-default that memory comes from existing .NET pools (`ArrayPool<T>`, `ObjectPool`, ...), so steady-state code makes no
-new GC allocations; `using new NativeArena()` instead of `using new Arena()` moves it to native memory. There are no
+**Keen#: memory-efficient code without the memory management.** C# without the garbage. Keen# is C# plus `move`,
+`take` and `new(x)`: two keywords, and an allocation that names its allocator. Nothing is implicit except drops. The
+compiler checks ownership and lifetimes Rust-style (scopes stand in for lifetime annotations) and writes the
+bookkeeping (drops, `try/finally`, struct closures). `new T()` is the GC heap, as in C#; `new(arena) T()` and
+`new(pool) T[n]` reuse memory from an arena or a pool over existing .NET pools (`ArrayPool<T>`, ...), so steady-state
+code makes no new GC allocations, and `new NativeArena()` instead of `new Arena()` moves it to native memory. There are no
 modes or levels: GC allocation is allowed anywhere, as in C#. The output is an ordinary .NET assembly any C# project can
 reference as a NuGet package.
 
@@ -14,7 +14,8 @@ The full design is in [docs/design.md](docs/design.md); progress is in [docs/pla
 ## Status: milestone 2, phase 2
 
 Milestone 2 adds the `.ks` front end ([docs/milestone2.md](docs/milestone2.md)). Phases 1 and 2 are in: `move` and
-`take`, owned classes and structs with compiler-written drops, owned arrays, `using new` allocators routing `new T[n]`,
+`take`, owned classes and structs with compiler-written drops, owned arrays, explicit allocators (`new(x)`; phase 3 and
+after: arenas, pools, `InstancePool<T>`),
 consuming methods (`[Consuming]`, with `[return: This]` inferred), the build integration, and the terminal cell buffer written in `.ks`. See [Writing Keen#](#writing-keen)
 below and [samples/Keen.Samples](samples/Keen.Samples).
 
@@ -52,7 +53,8 @@ each other's types. A `.ks` file is C#, plus:
 | `move x` | Hands ownership of `x` (a local, parameter or field) to a new owner; `x` is empty afterwards and using it is an error. `return x;` moves implicitly. |
 | `take this.f` | Moves a value out of a field, leaving it empty. |
 | `f = value;` on an owned field | Drops the value `f` held. |
-| `using new Pool<T>(...);` | An allocator for the rest of the block, or for each instance in a class body; `new T[n]` comes from it. |
+| `new(x) T(...)`, `new(x) T[n]` | Allocates from the allocator `x`: an arena (`Arena`, `NativeArena`) or a pool (`Pool<T>`, `NativePool<T>`, `InstancePool<T>`). Allocators are ordinary owned locals, fields or `ref TArena` parameters. Plain `new` is the GC heap. |
+| `Span<T> s = new(pool) T[n];` | A buffer from a pool for the block; the compiler returns it at the end of the block. |
 
 Owned types are classes declared in `.ks` files and types with Patina's `[Owned]` (`Lease<T>`, `Pool<T>`, `Arena`).
 Disposables the code creates (`new FileStream(...)`) are owned too; disposable parameters borrow. Borrow with `in` or `ref`: a by-value owned parameter takes ownership.
@@ -85,19 +87,21 @@ samples\Keen.Samples\Keen\Router.ks(83,17): error PAT002: 'frame' is used after 
 src/
   KeenSharp.Annotations/      [AllocationFree], the marker the optional allocation analyzer checks (netstandard2.0)
   KeenSharp.Core/             Keen#'s core library, the managed default: Pool<T>/Lease<T> over ArrayPool<T>, a bump
-                              Arena over pooled byte chunks, ObjectArena<T>, OwnedArray<T>/OwnerArray<T>, DebugGuards
+                              Arena over pooled byte chunks (and recycled objects of any class),
+                              InstancePool<T>, IArena/IBufferPool<T>/IInstancePool<T>, OwnedArray<T>/OwnerArray<T>, DebugGuards
   KeenSharp.Native/           the optional native backing: NativePool<T>/NativeLease<T>,
                               NativeArena, NativeHeap, IAllocator with Allocator.New/Drop, and NativeMemoryManager<T>
                               for Memory<T>-based APIs
   KeenSharp.Analyzers.Allocations/      optional allocation analyzer (Mono.Cecil): KS001-KS005 in [AllocationFree] code
   KeenSharp.Analyzers.Allocations.Cli/  keensharp-allocations, MSBuild-format warnings
-  KeenSharp.Compiler/         the Keen# front end: desugar move/take/using new, bind with Roslyn, lower to C# with #line
+  KeenSharp.Compiler/         the Keen# front end: desugar move/take/new(x), bind with Roslyn, lower to C# with #line
   KeenSharp.Compiler.Cli/     keensharp compile, run out of process by the build
   KeenSharp.Build/            KeenSharp.Build.targets: lower .ks files, PatinaStrict, and the allocation analyzer
                               after compile when KeenSharpCheckAllocations is true
   KeenSharp.Testing/          AllocAssert: assert code makes no GC allocations
 samples/
-  Keen.Samples/               patterns #1 (drop), #5 (take), #6 (consuming builder) and design.md's Router/Frame,
+  Keen.Samples/               patterns #1 (drop), #5 (take), #6 (consuming builder), design.md's Router/Frame (a pool
+                              field and new(_pool) byte[n]) and pooled objects (InstancePool<T>.Shared, Messages),
                               twice: Keen# in Keen/*.ks, idiomatic C# in CSharp/*.cs
 spike/
   CellBuffer.Baseline/        trimmed copy of the XTerm.NET buffer, allocation behavior unchanged
