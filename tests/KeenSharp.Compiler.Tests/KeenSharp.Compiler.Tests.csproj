@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <!--
+      The Patina analyzer, as a file only: the diagnostic tests run it over lowered .keen code, the way the build does.
+      It must not analyze this project itself.
+    -->
+    <PackageReference Include="Patina.NET" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Patina.Annotations" />
+  </ItemGroup>
+
+  <!-- ExcludeAssets alone doesn't keep the analyzer away (it flows in through KeenSharp.Core); see KeenSharp.Core.Tests. -->
+  <Target Name="RemovePatinaAnalyzers" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Patina.'))" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\KeenSharp.Compiler\KeenSharp.Compiler.csproj" />
+    <ProjectReference Include="..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
+    <ProjectReference Include="..\..\src\KeenSharp.Verifier\KeenSharp.Verifier.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(PkgPatina_NET)\analyzers\dotnet\cs\Patina.Analyzers.dll" Link="analyzers\Patina.Analyzers.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(PkgPatina_NET)\build\Patina.Strict.globalconfig" Link="analyzers\Patina.Strict.globalconfig" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>
