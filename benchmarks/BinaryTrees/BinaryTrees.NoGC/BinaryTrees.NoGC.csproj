@@ -1,17 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    binary-trees at the NoGC level: binarytrees.keen (with NativeArena for Arena) lowered by hand the way the Keen#
+    binary-trees with native backing: binarytrees.keen (with NativeArena for Arena) lowered by hand the way the Keen#
     compiler should lower it with a native allocator in scope. TreeNode becomes a struct in native memory, handled by
     pointer, allocated from KeenSharp.Native's NativeArena: one arena per worker, reset after every tree. Strict
-    Patina and the IL verifier run after every build.
+    Patina, and the opt-in allocation check of [assembly: AllocationFree] after every build.
   -->
   <Import Project="..\BinaryTrees.props" />
 
   <PropertyGroup>
     <RootNamespace>BinaryTrees.NoGC</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,5 +1,5 @@
-// binary-trees at the PooledGC level: binarytrees.keen, lowered by hand as the Keen# compiler should lower it with
-// the managed backing. Comments name the Keen# construct each piece comes from.
+// binary-trees with managed Arena/ObjectArena backing: binarytrees.keen, lowered by hand as the Keen# compiler should
+// lower it with the managed backing. Comments name the Keen# construct each piece comes from.
 //
 // How it allocates: `using new Arena()` serving an owned class lowers to KeenSharp.Core's ObjectArena<TreeNode>
 // (the managed Arena serves only unmanaged values; a class needs a typed object arena). `new TreeNode(l, r)` lowers
@@ -54,15 +54,15 @@ public static class Program
 {
     private const int MinDepth = BenchHost.MinDepth;
 
-    [AllowGC("process entry: the harness delegate")]
+    [AllocationFree(false)] // process entry: the harness delegate
     public static int Main(string[] args) => BenchHost.Execute("pooledgc", args, Run);
 
     /// <summary>
-    /// Main's body. Its tasks, closures and output are the Keen# <c>gc { }</c> block: setup and output, once.
+    /// Main's body: thread setup and output, once per run, so it may allocate and is left out of the allocation check.
     /// The trees are built by <see cref="StretchCheck"/>, <see cref="Worker"/> and <see cref="BuildLongLived"/>,
-    /// which the verifier checks.
+    /// which the allocation check covers.
     /// </summary>
-    [AllowGC("gc { }: thread setup and output, once per run")]
+    [AllocationFree(false)]
     public static void Run(int n, int workers, TextWriter output)
     {
         int maxDepth = BenchHost.MaxDepth(n);

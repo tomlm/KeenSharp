@@ -33,9 +33,8 @@ namespace KeenSharp;
 /// </para>
 /// <para>
 /// Growing the arena creates objects with <c>new T()</c> and doubles its list of them; both are GC allocations, made
-/// only until the arena holds as many objects as the largest batch needs. The arena lives on the GC heap, so the
-/// verifier rejects it in a <c>[assembly: NoGC]</c> assembly; use KeenSharp.Native's <c>NativeArena</c> with struct
-/// nodes there.
+/// only until the arena holds as many objects as the largest batch needs. The arena and its objects live on the GC
+/// heap; for a native backing, use KeenSharp.Native's <c>NativeArena</c> with struct nodes.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The object type: a class with a public parameterless constructor.</typeparam>
@@ -62,7 +61,6 @@ public struct ObjectArena<T> : IDisposable
     /// Creates an arena with room for <paramref name="capacity"/> objects before its list grows. No objects are
     /// created up front.
     /// </summary>
-    [AllowGC("arena setup: its state object and list, created once per arena")]
     public ObjectArena(int capacity)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
@@ -139,7 +137,6 @@ public struct ObjectArena<T> : IDisposable
 internal sealed class ObjectArenaState<T>
     where T : class, new()
 {
-    [AllowGC("arena setup: the object list, created once per arena")]
     public ObjectArenaState(int capacity)
     {
         Items = new T[capacity];
@@ -154,7 +151,6 @@ internal sealed class ObjectArenaState<T>
     public bool Disposed { get; private set; }
 
     /// <summary>Every held object is in use: create one more (doubling the list when it is full) and hand it out.</summary>
-    [AllowGC("arena growth: objects and list space created until the arena holds the largest batch, then reused")]
     [MethodImpl(MethodImplOptions.NoInlining)]
     public T Grow()
     {

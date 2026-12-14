@@ -14,9 +14,6 @@ namespace KeenSharp.Compiler;
 /// <list type="bullet">
 ///   <item><c>move x</c> becomes <c>global::__KeenMarkers.Move(x)</c>, and <c>take this.f</c> becomes
 ///   <c>global::__KeenMarkers.Take(this.f)</c>. The lowering pass replaces both markers.</item>
-///   <item><c>gc { ... }</c> becomes its statements between <c>global::KeenSharp.Gc.Begin();</c> and
-///   <c>global::KeenSharp.Gc.End();</c>. The braces go away, so declarations inside stay visible after the block. As an
-///   embedded statement (<c>if (c) gc { ... }</c>) the braces stay.</item>
 ///   <item>Allocator declarations. In a class or struct body, <c>using new Pool&lt;T&gt;(...);</c> becomes the field
 ///   <c>[global::__KeenAllocator] Pool&lt;T&gt; __keenAlloc0 = new Pool&lt;T&gt;(...);</c>, and <c>using Pool&lt;T&gt; name = ...;</c>
 ///   becomes <c>[global::__KeenAllocator] Pool&lt;T&gt; name = ...;</c>. In a block, <c>using new Pool&lt;T&gt;(...);</c> becomes
@@ -28,8 +25,8 @@ namespace KeenSharp.Compiler;
 /// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.keen</c> source.
 /// </summary>
 /// <remarks>
-/// <c>move</c>, <c>take</c> and <c>gc</c> are contextual: <c>move</c> or <c>take</c> is a keyword only when an identifier
-/// or <c>this</c> follows it, and <c>gc</c> only when <c>{</c> follows it. Elsewhere they are ordinary identifiers. The
+/// <c>move</c> and <c>take</c> are contextual: either is a keyword only when an identifier or <c>this</c> follows it.
+/// Elsewhere they are ordinary identifiers. The
 /// operand of <c>move</c> or <c>take</c> is a chain of names, element accesses and calls (<c>this.lines[i]</c>,
 /// <c>LineAt(i)</c>); the lowering decides whether it can be moved from.
 /// </remarks>
@@ -71,12 +68,6 @@ public static class Desugarer
 
     /// <summary>The prefix of the name an unnamed allocator gets.</summary>
     public const string UnnamedAllocatorPrefix = "__keenAlloc";
-
-    /// <summary>What <c>gc {</c> becomes.</summary>
-    public const string GcBegin = "global::KeenSharp.Gc.Begin();";
-
-    /// <summary>What the <c>}</c> closing a <c>gc</c> block becomes.</summary>
-    public const string GcEnd = "global::KeenSharp.Gc.End();";
 
     private const string MovePrefix = "global::" + MarkerTypeName + ".Move(";
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
@@ -128,29 +119,6 @@ public static class Desugarer
                     break;
                 case "move" or "take":
                     i = DesugarMove(tokens, braces, i, edits, diagnostics, source, path);
-                    break;
-                case "gc" when next.IsKind(SyntaxKind.OpenBraceToken) && !Previous(tokens, i).IsKind(SyntaxKind.NewKeyword):
-                    var close = braces[i + 1];
-                    if (close < 0)
-                    {
-                        diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, token.Span,
-                            "This 'gc' block has no closing '}'."));
-                        break;
-                    }
-
-                    if (IsEmbeddedStatementPosition(Previous(tokens, i)))
-                    {
-                        edits.Add(new TextEdit(token.Span, string.Empty));
-                        edits.Add(new TextEdit(next.Span, "{ " + GcBegin));
-                        edits.Add(new TextEdit(tokens[close].Span, GcEnd + " }"));
-                    }
-                    else
-                    {
-                        edits.Add(new TextEdit(token.Span, GcBegin));
-                        edits.Add(new TextEdit(next.Span, string.Empty));
-                        edits.Add(new TextEdit(tokens[close].Span, GcEnd));
-                    }
-
                     break;
             }
         }
@@ -409,18 +377,11 @@ public static class Desugarer
             or SyntaxKind.Utf8StringLiteralToken or SyntaxKind.InterpolatedStringToken or SyntaxKind.SingleLineRawStringLiteralToken
             or SyntaxKind.MultiLineRawStringLiteralToken or SyntaxKind.NullKeyword or SyntaxKind.TrueKeyword or SyntaxKind.FalseKeyword;
 
-    /// <summary>Whether the identifier at <paramref name="i"/> is a member name (<c>x.move</c>, <c>a::gc</c>, <c>p->take</c>).</summary>
+    /// <summary>Whether the identifier at <paramref name="i"/> is a member name (<c>x.move</c>, <c>a::move</c>, <c>p->take</c>).</summary>
     private static bool IsMemberName(SyntaxToken[] tokens, int i)
         => Previous(tokens, i).Kind() is SyntaxKind.DotToken or SyntaxKind.ColonColonToken or SyntaxKind.MinusGreaterThanToken;
 
     private static SyntaxToken Previous(SyntaxToken[] tokens, int i) => i > 0 ? tokens[i - 1] : default;
-
-    /// <summary>
-    /// Whether a statement starting after <paramref name="previous"/> is an embedded statement (the body of an
-    /// <c>if</c>, <c>else</c>, loop or <c>using</c>) rather than one in a statement list.
-    /// </summary>
-    private static bool IsEmbeddedStatementPosition(SyntaxToken previous)
-        => previous.Kind() is SyntaxKind.CloseParenToken or SyntaxKind.ElseKeyword or SyntaxKind.DoKeyword;
 
     /// <summary>For each brace, bracket or parenthesis token, the index of its partner, or -1 when it has none.</summary>
     private static int[] MatchBraces(SyntaxToken[] tokens)

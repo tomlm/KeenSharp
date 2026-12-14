@@ -10,7 +10,7 @@
     <PackageVersion Include="Patina.NET" Version="1.2.0" />
     <PackageVersion Include="Patina.Annotations" Version="1.2.0" />
 
-    <!-- IL verifier: reads compiled assemblies and their PDBs. -->
+    <!-- KeenSharp.Analyzers.Allocations: reads compiled assemblies and their PDBs. -->
     <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
 
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />

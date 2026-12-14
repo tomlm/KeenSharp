@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 using KeenSharp;
 
-[assembly: NoGC]
+[assembly: AllocationFree]
 [assembly: InternalsVisibleTo("CellBuffer.Tests")]
 [module: SkipLocalsInit]

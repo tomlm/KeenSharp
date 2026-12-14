@@ -58,7 +58,6 @@ public class RequestBuilder
 
 public static class BuilderSample
 {
-    [AllowGC("sample driver: the builder object, and prints")]
     public static void Run()
     {
         Console.WriteLine("#6 consuming builder: each step moves the builder; Build consumes it");

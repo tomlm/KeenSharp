@@ -58,7 +58,6 @@ public class Router
     private FrameQueue _urgent = new(capacity: 8);              // owns frames moved into it
     private int _logged;
 
-    [AllowGC("router setup: the queue (and the pool's bookkeeping), once per router")]
     public Router()
     {
     }
@@ -118,7 +117,6 @@ public class Router
 
 public static class RouterSample
 {
-    [AllowGC("sample driver: builds the input and prints")]
     public static void Run()
     {
         Console.WriteLine("Router/Frame: frames from the router's pool move into the queue; the rest drop where they are");

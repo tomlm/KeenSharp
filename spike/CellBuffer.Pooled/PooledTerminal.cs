@@ -39,8 +39,8 @@ namespace CellBuffer.Pooled;
 /// owners inside array elements; it doesn't see through the native variant's pointers either).
 /// </para>
 /// <para>
-/// <c>[assembly: PooledGC]</c>: after warm-up, no operation makes a GC allocation. Creating the terminal, and a resize
-/// that needs a new pool, allocate the pool's bookkeeping once.
+/// Managed <c>Pool&lt;T&gt;</c> backing: after warm-up, no operation makes a GC allocation. Creating the terminal, and a
+/// resize that needs a new pool, allocate the pool's bookkeeping once (inside KeenSharp.Core).
 /// </para>
 /// </remarks>
 [Owned]

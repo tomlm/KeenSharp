@@ -337,20 +337,4 @@ public class LoweringTests
                 }
             }
             """));
-
-    [Fact]
-    public async Task A_Gc_Block_Runs_Its_Statements_And_Keeps_Its_Declarations_Visible()
-        => Assert.Equal("3,drop g", await RunAsync("""
-            public static class T
-            {
-                public static string Run()
-                {
-                    {
-                        gc { var list = new List<int> { 1, 2, 3 }; var g = new Res("g"); }
-                        Log.Add(list.Count.ToString());
-                    }
-                    return Log.Flush();
-                }
-            }
-            """));
 }

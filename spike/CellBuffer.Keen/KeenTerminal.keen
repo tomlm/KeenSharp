@@ -17,8 +17,8 @@ namespace CellBuffer.Keen;
 
 /// <summary>
 /// The terminal grid in the baseline's shape (a ring of lines), every line's cells a buffer from the terminal's pool.
-/// [assembly: PooledGC]: after warm-up no operation allocates; creating the terminal, and a resize that needs a new
-/// pool, allocate the pool's bookkeeping once.
+/// Managed Pool&lt;T&gt; backing: after warm-up no operation allocates; creating the terminal, and a resize that needs a
+/// new pool, allocate the pool's bookkeeping once (inside KeenSharp.Core).
 /// </summary>
 public unsafe struct KeenTerminal
 {

@@ -166,17 +166,14 @@ public unsafe struct NativePool<T> : IAllocator, IDisposable
     private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(NativePool<T>));
 
     // Panics: formatting the message allocates, which is fine on the way out.
-    [AllowGC("panic message")]
     private static void ThrowExhausted(int capacity)
         => throw new InvalidOperationException($"All {capacity} slots of the NativePool<{typeof(T).Name}> are in use.");
 
-    [AllowGC("panic message")]
     private static void ThrowDoesNotFit(nuint size, nuint alignment, int slotBytes)
         => throw new ArgumentException(
             $"A block of {size} bytes aligned to {alignment} doesn't fit a {slotBytes}-byte, 16-aligned slot of the NativePool<{typeof(T).Name}>.",
             nameof(size));
 
-    [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
             $"A NativePool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");

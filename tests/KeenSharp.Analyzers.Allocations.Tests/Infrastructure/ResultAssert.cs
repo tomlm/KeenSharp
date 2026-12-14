@@ -1,11 +1,11 @@
 using System.Linq;
 
-namespace KeenSharp.Verifier.Tests.Infrastructure;
+namespace KeenSharp.Analyzers.Allocations.Tests.Infrastructure;
 
 internal static class ResultAssert
 {
     /// <summary>Asserts the violations' rule IDs, in order, with a readable failure listing.</summary>
-    public static void Ids(VerificationResult result, params string[] expected)
+    public static void Ids(AllocationAnalysis result, params string[] expected)
     {
         var actual = result.Violations.Select(v => v.Rule.Id).ToArray();
         Assert.True(
@@ -14,5 +14,5 @@ internal static class ResultAssert
                 + string.Join("\n", result.Violations.Select(v => $"  {v.Rule.Id} line {v.Line}: {v.Message}")));
     }
 
-    public static void Clean(VerificationResult result) => Ids(result);
+    public static void Clean(AllocationAnalysis result) => Ids(result);
 }

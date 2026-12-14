@@ -55,11 +55,6 @@ public class LoweredShapeTests
                 var lease = pool.New();
                 return lease.Length;
             }
-
-            public static void Gc()
-            {
-                gc { var o = new object(); }
-            }
         }
         """;
 
@@ -88,8 +83,6 @@ public class LoweredShapeTests
     [InlineData("    private int _count;")]
     [InlineData("public virtual void Dispose()")]
     [InlineData("global::Patina.Own.Take(ref this._other)?.Dispose();")]
-    // Rule 9: gc { }.
-    [InlineData("global::KeenSharp.Gc.Begin();  var o = new object(); global::KeenSharp.Gc.End();")]
     // The file's copy of Patina.Own, after the block-scoped namespace it now needs.
     [InlineData("namespace N {")]
     [InlineData("file static class Own")]

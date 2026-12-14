@@ -3,14 +3,13 @@
   <!--
     Small Keen# programs, written in .keen files and lowered by the build (milestone 2): pattern #1 (drop), pattern #5
     (take), pattern #6 (consuming builder), and the Router/Frame example from design.md with its 'using new' allocator.
-    Pattern #2 (use after move) is an error by design, so it lives in KeenSharp.Compiler.Tests. [assembly: PooledGC],
-    strict Patina and the IL verifier check the lowered code.
+    Pattern #2 (use after move) is an error by design, so it lives in KeenSharp.Compiler.Tests. Strict Patina checks
+    the lowered code.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Keen.Samples</RootNamespace>
-    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
   </PropertyGroup>
 
   <ItemGroup>

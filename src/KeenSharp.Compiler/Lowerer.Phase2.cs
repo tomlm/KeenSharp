@@ -159,7 +159,7 @@ internal sealed partial class Lowerer
     /// <summary>
     /// Whether the array <paramref name="node"/> creates goes where an owned array is expected: an owned-array local,
     /// field or property, an owned-array parameter, or the return value of a method returning one. Elsewhere (a C#
-    /// method's <c>T[]</c> parameter, say) it stays a GC array, which the verifier then checks.
+    /// method's <c>T[]</c> parameter, say) it stays a GC array.
     /// </summary>
     private bool IsOwnedArrayContext(ExpressionSyntax node)
     {
@@ -253,12 +253,6 @@ internal sealed partial class Lowerer
         }
         else
         {
-            if (_facts.IsNoGC && element is not null)
-            {
-                Report(KeenDiagnostics.KEEN003_NoAllocator, mapNode,
-                    $"No allocator in scope serves '{element.ToDisplayString()}[]', and this assembly is [assembly: NoGC], so the managed default (ArrayPool<{element.ToDisplayString()}>.Shared) is not allowed. Declare one ('using new Pool<{element.ToDisplayString()}>(...)' with a native backing) or write 'new(allocator) {element.ToDisplayString()}[n]'.");
-            }
-
             var template = ParseExpression("__A.Rent(__N)");
             result = template.ReplaceNodes(
                 [Placeholder(template, "__A"), Placeholder(template, "__N")],

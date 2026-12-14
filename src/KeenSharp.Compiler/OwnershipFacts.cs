@@ -31,11 +31,7 @@ internal sealed class OwnershipFacts
     {
         _keenTrees = [.. keenTrees];
         _compilation = compilation;
-        IsNoGC = compilation.Assembly.GetAttributes().Any(a => a.AttributeClass is { Name: "NoGCAttribute", ContainingNamespace.Name: "KeenSharp" });
     }
-
-    /// <summary>Whether the assembly declares <c>[assembly: NoGC]</c>: no managed default for <c>new T[n]</c> (KEEN003).</summary>
-    public bool IsNoGC { get; }
 
     /// <summary>Whether <paramref name="symbol"/> is declared in a <c>.keen</c> file.</summary>
     public bool IsDeclaredInKeen(ISymbol symbol)

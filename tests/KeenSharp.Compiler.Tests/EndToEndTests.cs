@@ -64,7 +64,7 @@ public class EndToEndTests
 
     /// <summary>
     /// A project with a .keen file, built with <c>dotnet build</c> through the repo's targets (as samples/Keen.Samples is):
-    /// it builds and runs; then a use after move fails the build with Patina's PAT002 at the .keen line; then a
+    /// it builds, passes the opt-in allocation check, and runs; then a use after move fails the build with Patina's PAT002 at the .keen line; then a
     /// KEEN error does too. Each step rebuilds incrementally.
     /// </summary>
     [Fact]
@@ -78,14 +78,14 @@ public class EndToEndTests
               <PropertyGroup>
                 <OutputType>Exe</OutputType>
                 <TargetFramework>net10.0</TargetFramework>
-                <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
+                <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="{Path.Combine(Root, "src", "KeenSharp.Core", "KeenSharp.Core.csproj")}" />
               </ItemGroup>
             </Project>
             """);
-        File.WriteAllText(Path.Combine(directory, "AssemblyInfo.cs"), "[assembly: KeenSharp.PooledGC]\n");
+        File.WriteAllText(Path.Combine(directory, "AssemblyInfo.cs"), "[assembly: KeenSharp.AllocationFree]\n");
         var keen = Path.Combine(directory, "App.keen");
         const string App = """
             using System;
@@ -100,7 +100,7 @@ public class EndToEndTests
             {
                 static void Keep(Res r) { }
 
-                [AllowGC("prints")]
+                [AllocationFree(false)]
                 public static int Main()
                 {
                     var r = new Res();
@@ -113,7 +113,7 @@ public class EndToEndTests
         File.WriteAllText(keen, App);
         var (exit, output) = Run("dotnet", directory, "build", project, "-nologo", "-nodeReuse:false", "-v:n", $"-p:Configuration={Configuration}");
         Assert.True(exit == 0, output);
-        Assert.Contains("keensharp-verify: E2E.dll [PooledGC]", output);
+        Assert.Matches(@"keensharp-allocations: E2E\.dll: \d+ \[AllocationFree\] methods checked, 0 warning\(s\)", output);
         var dll = Path.Combine(directory, "bin", Configuration, "net10.0", "E2E.dll");
         var (runExit, runOutput) = Run("dotnet", directory, dll);
         Assert.True(runExit == 0, runOutput);

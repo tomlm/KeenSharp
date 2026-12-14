@@ -3,14 +3,15 @@
   <!--
     The terminal port, milestone 2's exit criterion: CellBuffer.Pooled rewritten as Keen# (KeenTerminal.keen), with no
     hand-written Dispose calls. The compiler writes the drops, the try/finally and the pool routing; the lowered C#
-    goes through strict Patina and the IL verifier at [assembly: PooledGC], like every other project here.
+    goes through strict Patina, and, with [assembly: AllocationFree], the opt-in allocation check, like the other
+    variants here. Managed Pool<T> backing.
     AttributeData and BufferCell are plain structs, copied as C# like in the other variants.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>CellBuffer.Keen</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks> <!-- Print pins the line to drop bounds checks, as CellBuffer.Pooled does -->
-    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>
   </PropertyGroup>
 
   <ItemGroup>

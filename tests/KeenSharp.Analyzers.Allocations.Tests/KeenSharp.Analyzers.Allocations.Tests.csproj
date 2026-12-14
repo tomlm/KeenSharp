@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
-    <ProjectReference Include="..\..\src\KeenSharp.Verifier\KeenSharp.Verifier.csproj" />
+    <ProjectReference Include="..\..\src\KeenSharp.Analyzers.Allocations\KeenSharp.Analyzers.Allocations.csproj" />
   </ItemGroup>
 
   <ItemGroup>

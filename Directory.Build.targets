@@ -14,37 +14,47 @@
   </ItemGroup>
 
   <!--
-    In-repo projects set <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel> or <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
-    and get what a KeenSharp package will give them: the annotations, Patina in strict mode, the IL verifier and,
-    for .keen files, the Keen# compiler, built from this repo. The project still declares its level in code, [assembly: PooledGC] or [assembly: NoGC]; the
-    verifier fails the build (KS000) if the two disagree.
+    In-repo projects get what the KeenSharp packages will give them, built from this repo: Patina in strict mode and,
+    for .keen files, the Keen# compiler. That turns on for every project with .keen files, for a project that sets
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>, and for one that sets <KeenSharpTooling>true</KeenSharpTooling>
+    (strict Patina without .keen files or the allocation check, as KeenSharp.Core and KeenSharp.Native do).
+
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations> also references KeenSharp.Annotations (for [AllocationFree])
+    and runs keensharp-allocations after every build: allocations in [AllocationFree] code are build warnings.
   -->
-  <PropertyGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
-    <KeenSharpVerifierPath>$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\bin\$(Configuration)\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
+  <!-- The project's .keen files, relative to it, outside bin\ and obj\ (a test's scratch projects live under bin\). -->
+  <PropertyGroup>
+    <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.keen', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
+    <_KeenSharpInRepoKeenFiles>$(_KeenSharpInRepoKeenFiles.Replace('$(MSBuildProjectDirectory)', ''))</_KeenSharpInRepoKeenFiles>
+    <_KeenSharpInRepoKeenFiles>$([System.Text.RegularExpressions.Regex]::Replace('$(_KeenSharpInRepoKeenFiles)', '(?&lt;=^|;)[\\/](bin|obj)[\\/][^;]*', '').Trim(';'))</_KeenSharpInRepoKeenFiles>
+    <KeenSharpTooling Condition="'$(KeenSharpTooling)' == '' and ('$(_KeenSharpInRepoKeenFiles)' != '' or '$(KeenSharpCheckAllocations)' == 'true')">true</KeenSharpTooling>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(KeenSharpTooling)' == 'true'">
+    <KeenSharpAllocationsToolPath>$(MSBuildThisFileDirectory)src\KeenSharp.Analyzers.Allocations.Cli\bin\$(Configuration)\net10.0\keensharp-allocations.dll</KeenSharpAllocationsToolPath>
     <KeenSharpCompilerPath>$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\bin\$(Configuration)\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
 
   <!-- A project with .keen files also builds the Keen# compiler from this repo first (keensharp, run out of process). -->
-  <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
-    <_KeenSharpInRepoKeenFiles Include="$(MSBuildProjectDirectory)\**\*.keen" Exclude="$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'@(_KeenSharpInRepoKeenFiles)' != ''">
+  <ItemGroup Condition="'$(KeenSharpTooling)' == 'true' and '$(_KeenSharpInRepoKeenFiles)' != ''">
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\KeenSharp.Compiler.Cli.csproj"
                       ReferenceOutputAssembly="false"
                       SkipGetTargetFrameworkProperties="true"
                       SetConfiguration="Configuration=$(Configuration)" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
+  <ItemGroup Condition="'$(KeenSharpTooling)' == 'true'">
     <PackageReference Include="Patina.NET" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(KeenSharpCheckAllocations)' == 'true'">
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
-    <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\KeenSharp.Verifier.Cli.csproj"
+    <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Analyzers.Allocations.Cli\KeenSharp.Analyzers.Allocations.Cli.csproj"
                       ReferenceOutputAssembly="false"
                       SkipGetTargetFrameworkProperties="true"
                       SetConfiguration="Configuration=$(Configuration)" />
   </ItemGroup>
 
-  <Import Project="src\KeenSharp.Build\build\KeenSharp.Build.targets" Condition="'$(KeenSharpVerifyLevel)' != ''" />
+  <Import Project="src\KeenSharp.Build\build\KeenSharp.Build.targets" Condition="'$(KeenSharpTooling)' == 'true'" />
 
 </Project>
