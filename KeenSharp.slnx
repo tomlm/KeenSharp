@@ -16,6 +16,7 @@
     <Project Path="spike/CellBuffer.NoGC/CellBuffer.NoGC.csproj" />
     <Project Path="spike/CellBuffer.Pooled/CellBuffer.Pooled.csproj" />
     <Project Path="spike/CellBuffer.NativePooled/CellBuffer.NativePooled.csproj" />
+    <Project Path="spike/CellBuffer.Keen/CellBuffer.Keen.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/KeenSharp.Annotations/KeenSharp.Annotations.csproj" />
