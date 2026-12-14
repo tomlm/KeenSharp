@@ -7,8 +7,8 @@
 
   <ItemGroup>
     <!-- Ownership rules; projects set PatinaStrict=true through KeenSharp.Build.targets. -->
-    <PackageVersion Include="Patina.NET" Version="1.2.0" />
-    <PackageVersion Include="Patina.Annotations" Version="1.2.0" />
+    <PackageVersion Include="Patina.NET" Version="1.3.0" />
+    <PackageVersion Include="Patina.Annotations" Version="1.3.0" />
 
     <!-- KeenSharp.Analyzers.Allocations: reads compiled assemblies and their PDBs. -->
     <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
