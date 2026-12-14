@@ -9,7 +9,7 @@ namespace KeenSharp;
 
 /// <summary>
 /// A bounded pool of fixed-length <typeparamref name="T"/> buffers, backed by .NET's <see cref="ArrayPool{T}"/>.
-/// <see cref="New"/> hands out a buffer as a <see cref="Lease{T}"/>, and disposing the lease returns it. This is Keen#'s
+/// <see cref="New()"/> hands out a buffer as a <see cref="Lease{T}"/>, and disposing the lease returns it. This is Keen#'s
 /// default backing: after warm-up, taking and returning leases makes no GC allocations.
 /// </summary>
 /// <remarks>
@@ -70,7 +70,7 @@ public struct Pool<T> : IDisposable
     /// <summary>The leases that can still be taken.</summary>
     public readonly int Available => IsAllocated ? _state!.FreeCount : 0;
 
-    /// <summary>Takes a buffer, zeroed, as a lease. Throws when <see cref="Capacity"/> leases are out; use <see cref="TryNew"/> to handle that.</summary>
+    /// <summary>Takes a buffer, zeroed, as a lease. Throws when <see cref="Capacity"/> leases are out; use <see cref="TryNew(out Lease{T})"/> to handle that.</summary>
     /// <exception cref="InvalidOperationException">Every lease is in use.</exception>
     /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
     // AllocatedFrom: the lease is owned, and Patina reports it outliving this pool (PAT025).
@@ -78,6 +78,26 @@ public struct Pool<T> : IDisposable
     public readonly Lease<T> New()
     {
         if (!TryNew(out var lease))
+        {
+            ThrowExhausted(Capacity);
+        }
+
+        return lease;
+    }
+
+    /// <summary>
+    /// Takes a buffer of <paramref name="length"/> elements, zeroed, as a lease: what a Keen# <c>new T[n]</c> lowers to
+    /// when this pool serves <c>T[]</c>. The buffer is a slot, so <paramref name="length"/> may not exceed
+    /// <see cref="SlotLength"/>. Throws when <see cref="Capacity"/> leases are out.
+    /// </summary>
+    /// <param name="length">The elements the lease exposes, from 0 to <see cref="SlotLength"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative or longer than a slot.</exception>
+    /// <exception cref="InvalidOperationException">Every lease is in use.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    [return: AllocatedFrom]
+    public readonly Lease<T> New(int length)
+    {
+        if (!TryNew(length, out var lease))
         {
             ThrowExhausted(Capacity);
         }
@@ -95,7 +115,29 @@ public struct Pool<T> : IDisposable
             ThrowDisposed();
         }
 
-        return state.TryTake(out lease);
+        return state.TryTake(state.SlotLength, out lease);
+    }
+
+    /// <summary>
+    /// Takes a buffer of <paramref name="length"/> elements (at most <see cref="SlotLength"/>), zeroed, as a lease, or
+    /// returns false when <see cref="Capacity"/> leases are out.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative or longer than a slot.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    public readonly bool TryNew(int length, [OwnsWhen(true)] out Lease<T> lease)
+    {
+        var state = _state;
+        if (state is null || state.Disposed)
+        {
+            ThrowDisposed();
+        }
+
+        if ((uint)length > (uint)state.SlotLength)
+        {
+            ThrowLengthOutOfRange(length, state.SlotLength);
+        }
+
+        return state.TryTake(length, out lease);
     }
 
     /// <summary>
@@ -130,13 +172,19 @@ public struct Pool<T> : IDisposable
         => throw new InvalidOperationException($"All {capacity} leases of the Pool<{typeof(T).Name}> are in use.");
 
     [AllowGC("panic message")]
+    [DoesNotReturn]
+    private static void ThrowLengthOutOfRange(int length, int slotLength)
+        => throw new ArgumentOutOfRangeException(
+            nameof(length), length, $"A Pool<{typeof(T).Name}> hands out buffers of up to {slotLength} elements.");
+
+    [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
             $"A Pool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
 }
 
 /// <summary>
-/// A buffer taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New"/>. It remembers its pool, so disposing it
+/// A buffer taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New()"/>. It remembers its pool, so disposing it
 /// returns the buffer wherever the lease has been moved to. Returning a buffer twice, through a copy of the lease,
 /// throws.
 /// </summary>
@@ -179,7 +227,7 @@ public struct Lease<T> : IDisposable
     /// <summary>Whether the lease holds a buffer (false for a default or returned lease).</summary>
     public readonly bool IsAllocated => _pool is not null;
 
-    /// <summary>The elements in the buffer: the pool's slot length (the rented array may be longer).</summary>
+    /// <summary>The elements in the buffer: the pool's slot length, or the length passed to <see cref="Pool{T}.New(int)"/> (the rented array may be longer).</summary>
     public readonly int Length => _length;
 
     /// <summary>The buffer's elements, borrowed for as long as the lease is held.</summary>
@@ -226,6 +274,23 @@ public struct Lease<T> : IDisposable
         pool.Return(_slot, _generation, array);
     }
 
+    /// <summary>
+    /// Empties the lease and hands its buffer and bookkeeping to the caller (an <see cref="OwnedArray{T}"/>), which then
+    /// returns the buffer through <see cref="PoolState{T}.Return"/>. Returns null for an empty lease.
+    /// </summary>
+    internal T[]? Detach(out PoolState<T>? pool, out int length, out int slot, out int generation)
+    {
+        pool = _pool;
+        length = _length;
+        slot = _slot;
+        generation = _generation;
+        var array = _array;
+        _pool = null;
+        _array = null;
+        _length = 0;
+        return array;
+    }
+
     [DoesNotReturn]
     private static void ThrowNotAllocated() => throw new InvalidOperationException("The lease holds no buffer.");
 }
@@ -265,7 +330,7 @@ internal sealed class PoolState<T>
 
     public bool Disposed { get; set; }
 
-    public bool TryTake([OwnsWhen(true)] out Lease<T> lease)
+    public bool TryTake(int length, [OwnsWhen(true)] out Lease<T> lease)
     {
         if (FreeCount == 0)
         {
@@ -275,8 +340,8 @@ internal sealed class PoolState<T>
 
         var slot = _freeStack[--FreeCount];
         var array = _arrays.Rent(SlotLength);
-        Array.Clear(array, 0, SlotLength);
-        lease = new Lease<T>(this, array, SlotLength, slot, _generations[slot]);
+        Array.Clear(array, 0, length);
+        lease = new Lease<T>(this, array, length, slot, _generations[slot]);
         return true;
     }
 
