@@ -13,9 +13,9 @@ The full design is in [docs/design.md](docs/design.md); progress is in [docs/pla
 
 ## Status: milestone 2, phase 2
 
-Milestone 2 adds the `.keen` front end ([docs/milestone2.md](docs/milestone2.md)). Phases 1 and 2 are in: `move` and
+Milestone 2 adds the `.ks` front end ([docs/milestone2.md](docs/milestone2.md)). Phases 1 and 2 are in: `move` and
 `take`, owned classes and structs with compiler-written drops, owned arrays, `using new` allocators routing `new T[n]`,
-consuming methods (`[ConsumesThis]`, with `[ReturnsThis]` inferred), the build integration, and the terminal cell buffer written in `.keen`. See [Writing Keen#](#writing-keen)
+consuming methods (`[ConsumesThis]`, with `[ReturnsThis]` inferred), the build integration, and the terminal cell buffer written in `.ks`. See [Writing Keen#](#writing-keen)
 below and [samples/Keen.Samples](samples/Keen.Samples).
 
 Milestone 1 added no new syntax. It proved the memory-efficiency claim with plain C#, using:
@@ -40,10 +40,10 @@ and string literals. Allocating through an allocator or pool (managed or native)
 
 ## Writing Keen#
 
-Put `.keen` files in a project that references `KeenSharp.Core` (in this repo, any project with `.keen` files gets the
+Put `.ks` files in a project that references `KeenSharp.Core` (in this repo, any project with `.ks` files gets the
 compiler and strict Patina). The build lowers
-each one to C# (`obj/<config>/keen/<name>.keen.cs`) before compiling, so `.keen` and `.cs` files share the project and
-each other's types. A `.keen` file is C#, plus:
+each one to C# (`obj/<config>/keen/<name>.ks.cs`) before compiling, so `.ks` and `.cs` files share the project and
+each other's types. A `.ks` file is C#, plus:
 
 | Keen# | Meaning |
 | --- | --- |
@@ -54,7 +54,7 @@ each other's types. A `.keen` file is C#, plus:
 | `f = value;` on an owned field | Drops the value `f` held. |
 | `using new Pool<T>(...);` | An allocator for the rest of the block, or for each instance in a class body; `new T[n]` comes from it. |
 
-Owned types are classes declared in `.keen` files and types with Patina's `[Owned]` (`Lease<T>`, `Pool<T>`, `Arena`).
+Owned types are classes declared in `.ks` files and types with Patina's `[Owned]` (`Lease<T>`, `Pool<T>`, `Arena`).
 Disposables the code creates (`new FileStream(...)`) are owned too; disposable parameters borrow. Borrow with `in` or `ref`: a by-value owned parameter takes ownership.
 
 ```csharp
@@ -71,12 +71,12 @@ if (frame.Priority >= threshold)
 // frame is dropped here, unless it was moved
 ```
 
-Errors land on `.keen` lines: Keen#'s own (`KEEN001`...), and ownership errors from Patina on the lowered code
-(use after `move` is PAT002, an implicit copy `var b = a;` is PAT010). The debugger and stack traces show `.keen`
+Errors land on `.ks` lines: Keen#'s own (`KEEN001`...), and ownership errors from Patina on the lowered code
+(use after `move` is PAT002, an implicit copy `var b = a;` is PAT010). The debugger and stack traces show `.ks`
 lines too.
 
 ```text
-samples\Keen.Samples\Router.keen(83,17): error PAT002: 'frame' is used after it was moved
+samples\Keen.Samples\Router.ks(83,17): error PAT002: 'frame' is used after it was moved
 ```
 
 ## Layout
@@ -93,11 +93,11 @@ src/
   KeenSharp.Analyzers.Allocations.Cli/  keensharp-allocations, MSBuild-format warnings
   KeenSharp.Compiler/         the Keen# front end: desugar move/take/using new, bind with Roslyn, lower to C# with #line
   KeenSharp.Compiler.Cli/     keensharp compile, run out of process by the build
-  KeenSharp.Build/            KeenSharp.Build.targets: lower .keen files, PatinaStrict, and the allocation analyzer
+  KeenSharp.Build/            KeenSharp.Build.targets: lower .ks files, PatinaStrict, and the allocation analyzer
                               after compile when KeenSharpCheckAllocations is true
   KeenSharp.Testing/          AllocAssert: assert code makes no GC allocations
 samples/
-  Keen.Samples/               Keen# programs in .keen files: patterns #1 (drop), #5 (take), #6 (consuming builder),
+  Keen.Samples/               Keen# programs in .ks files: patterns #1 (drop), #5 (take), #6 (consuming builder),
                               and design.md's Router/Frame
 spike/
   CellBuffer.Baseline/        trimmed copy of the XTerm.NET buffer, allocation behavior unchanged
@@ -141,7 +141,7 @@ keensharp-allocations: CellBuffer.NoGC.dll: 91 [AllocationFree] methods checked,
 ## Names
 
 Repository, packages and CLIs use `keensharp` (`keensharp`, `keensharp-allocations`). Keen# source files use the
-`.keen` extension. There is no package suffix for allocation-free libraries: a library can say so in its README and
+`.ks` extension. There is no package suffix for allocation-free libraries: a library can say so in its README and
 keep the allocation check on in its own build.
 
 ## License

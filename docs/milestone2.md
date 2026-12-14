@@ -1,39 +1,39 @@
-# Milestone 2: the `.keen` front end
+# Milestone 2: the `.ks` front end
 
 Dec 14, 2026. The working spec for milestone 2 in [design.md](design.md): desugar `move`, `take`, `gc` and `using new`;
 lower owned classes with compiler-written drops; resolve `new` by scope.
 
-**Exit criterion:** the spike workload compiles from `.keen` source with no hand-written `Dispose` calls. Two proofs:
+**Exit criterion:** the spike workload compiles from `.ks` source with no hand-written `Dispose` calls. Two proofs:
 
 1. **Samples:** the Router/Frame example from design.md, and the patterns in [patterns.md](patterns.md) that milestone 2
    covers: #1 (RAII/drop), #2 (use after move), #5 (`take`), #6 (consuming builder).
-2. **The terminal:** `CellBuffer.Pooled` rewritten as `.keen` (`spike/CellBuffer.Keen`). It passes the same behavior
+2. **The terminal:** `CellBuffer.Pooled` rewritten as `.ks` (`spike/CellBuffer.Keen`). It passes the same behavior
    tests and differential fuzzer as the hand-written version, allocates nothing in steady state, and benchmarks
    alongside it.
 
 ## Architecture
 
 ```text
-.keen ──desugar──▶ marker C# ──bind (Roslyn)──▶ semantic model ──lower──▶ obj/keen/*.keen.cs ──Csc──▶ IL
+.ks ──desugar──▶ marker C# ──bind (Roslyn)──▶ semantic model ──lower──▶ obj/keen/*.ks.cs ──Csc──▶ IL
           (tokens, #line)              (+ .cs files, references)    (CSharpSyntaxRewriter)   (Patina runs here)
 ```
 
 - **`src/KeenSharp.Compiler`** (net10.0 library): the desugarer, the binder setup, the lowering rewriter, and
   Keen#-specific diagnostics. Pure functions over text and a `CSharpCompilation`, so tests can run it in memory.
-- **`src/KeenSharp.Compiler.Cli`** (`keensharp`): `keensharp compile <files.keen> --ref <...> --cs <...> --out <dir>`.
+- **`src/KeenSharp.Compiler.Cli`** (`keensharp`): `keensharp compile <files.ks> --ref <...> --cs <...> --out <dir>`.
   It runs out of process, like `keensharp-allocations`, so the Roslyn it loads never conflicts with the one hosting MSBuild.
-- **Build integration** (`KeenSharp.Build.targets`): `.keen` files become `KeenCompile` items. Before `CoreCompile`,
+- **Build integration** (`KeenSharp.Build.targets`): `.ks` files become `KeenCompile` items. Before `CoreCompile`,
   an incremental target runs `keensharp compile` with the project's references and other `.cs` files, writes
-  `obj/<config>/keen/*.keen.cs` (not `.g.cs`; see [Phase 1 as built](#phase-1-as-built)), and adds them to `Compile`. `.cs` and `.keen` files share a project.
-- **Source mapping:** generated code carries `#line` directives pointing at the `.keen` file. Diagnostics from Csc and
-  Patina on the generated code then land on `.keen` lines, and so do breakpoints and stack traces.
-- **Diagnostics:** Keen#-specific errors are `KEEN0xx`, printed in MSBuild canonical format at `.keen` locations.
+  `obj/<config>/keen/*.ks.cs` (not `.g.cs`; see [Phase 1 as built](#phase-1-as-built)), and adds them to `Compile`. `.cs` and `.ks` files share a project.
+- **Source mapping:** generated code carries `#line` directives pointing at the `.ks` file. Diagnostics from Csc and
+  Patina on the generated code then land on `.ks` lines, and so do breakpoints and stack traces.
+- **Diagnostics:** Keen#-specific errors are `KEEN0xx`, printed in MSBuild canonical format at `.ks` locations.
   Ownership errors (use after move, leaks, implicit copies) come from Patina on the lowered code, through `#line`,
   so the compiler doesn't re-implement them.
 
 ## The language subset
 
-Everything else in a `.keen` file is C# and passes through unchanged.
+Everything else in a `.ks` file is C# and passes through unchanged.
 
 | Keen# | Meaning in milestone 2 |
 | --- | --- |
@@ -85,7 +85,7 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
     (PAT001). The call site needs no `move`: `b.Build()` on an owned local or parameter lowers to
     `global::Patina.Own.Move(ref b).Build()`, so `b` is moved for Patina (a later use is PAT002) and empty at run time
     (its own drop does nothing). A borrowed receiver (`in`, `ref`, a field) is Patina's PAT028. A non-abstract instance
-    method of a `.keen` class whose every `return` (or expression body) is `this` gets `[global::Patina.ReturnsThis]`,
+    method of a `.ks` class whose every `return` (or expression body) is `this` gets `[global::Patina.ReturnsThis]`,
     unless it has it already or is `[ConsumesThis]`, so the attribute reaches metadata; user code writes `[ReturnsThis]`
     only on abstract and interface methods.
 
@@ -103,7 +103,7 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
 | KEEN008 | Info: `using var` on a value Keen# already drops at scope end (phase 2) |
 | KEEN009 | A `uses allocator` method called with no allocator in scope (phase 3) |
 
-Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.keen` locations.
+Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.ks` locations.
 
 ## How .NET types fit
 
@@ -112,7 +112,7 @@ C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
 
 | design.md | Milestone 2 |
 | --- | --- |
-| `IDisposable` is drop | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. Disposable parameters borrow. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
+| `IDisposable` is drop | Phase 2. A `.ks` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. Disposable parameters borrow. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
 | `Span<T>`, `ReadOnlySpan<T>`, `in`, `ref` are borrows | Already true: spans are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
 | Arrays follow `using new` | Phase 2 (rule 8): with a `Pool<T>` in scope, `new T[n]` comes from it. Without an allocator it is a GC array, as in C#: `OwnedArray<T>.New(n)`, which the allocation analyzer reports (KS004) in marked code. (Until Dec 14, 2026 it was rented from `ArrayPool<T>.Shared`.) |
 | BCL calls are checked through annotation packs | Milestone 4 (interop). Until then, BCL methods are treated as Patina treats them today |
@@ -131,7 +131,7 @@ C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
      KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
    - samples: pattern #6 and the full Router/Frame;
    - the terminal port, `spike/CellBuffer.Keen`, with its tests and benchmarks.
-3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.keen` benchmark):
+3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.ks` benchmark):
    - **`new C(...)` routed by scope.** With an arena in scope that serves class instances, `new C(args)` lowers to
      a constructor run on memory from the arena: `ObjectArena<C>`-style recycled instances with a managed `Arena`, and with a
      `NativeArena` a struct-handle lowering of the class (the class becomes a struct; references become `C*` handles into
@@ -146,7 +146,7 @@ C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
      is none.
    - **Hoisting.** `using new Arena();` inside a loop body lowers to one arena declared before the loop and `Reset()`
      at the end of each iteration, so the chunks are reused, as the hand-written lowerings do.
-   - Exit: `binarytrees.keen` compiles with `Arena` and, changing that one line, with `NativeArena`; its output matches
+   - Exit: `binarytrees.ks` compiles with `Arena` and, changing that one line, with `NativeArena`; its output matches
      `expected/`; and `run-hyperfine.ps1` times the compiler's output next to the hand-lowered programs and Rust.
 
 ## Not in milestone 2
@@ -162,21 +162,21 @@ Phase 1 is in `src/KeenSharp.Compiler`, `src/KeenSharp.Compiler.Cli`, `src/KeenS
 
 ### Using it
 
-- **Build:** `.keen` files in a project that imports `KeenSharp.Build.targets` are `KeenCompile` items (all `**/*.keen`;
+- **Build:** `.ks` files in a project that imports `KeenSharp.Build.targets` are `KeenCompile` items (all `**/*.ks`;
   `EnableDefaultKeenCompileItems=false` turns the glob off). The `KeenSharpCompile` target runs after `BeforeCompile`
-  (so the SDK's own generated `Compile` items, such as global usings, are bound too), is incremental (`.keen` files,
+  (so the SDK's own generated `Compile` items, such as global usings, are bound too), is incremental (`.ks` files,
   the other `Compile` items, `@(ReferencePath)`, the compiler and the options are its inputs), and writes
-  `$(IntermediateOutputPath)keen\<name>.keen.cs`, which joins `Compile` and `FileWrites`. `KeenSharpCompilerPath`
+  `$(IntermediateOutputPath)keen\<name>.ks.cs`, which joins `Compile` and `FileWrites`. `KeenSharpCompilerPath`
   points at `keensharp.dll` (in this repo, `Directory.Build.targets` points it at `src/KeenSharp.Compiler.Cli` and adds
-  a build-order reference to it for projects that have `.keen` files).
+  a build-order reference to it for projects that have `.ks` files).
 - **CLI:** `keensharp compile --out <dir> [--ref <dll>]... [--refs-file <list>] [--cs <file>]... [--cs-file <list>]
-  [--lang-version <v>] [--define <A;B>] [--nullable <setting>] [--unsafe] [@<response file>] <file.keen>...`. Errors
+  [--lang-version <v>] [--define <A;B>] [--nullable <setting>] [--unsafe] [@<response file>] <file.ks>...`. Errors
   print as `file(line,col): error KEEN0xx: message`; exit code 0, 1 (Keen# errors, nothing written) or 2 (usage).
-  `.keen` file names must be unique in a project (KEEN000 otherwise).
+  `.ks` file names must be unique in a project (KEEN000 otherwise).
 
 ### How the rules came out
 
-| Rule | `.keen` | Lowered |
+| Rule | `.ks` | Lowered |
 | --- | --- | --- |
 | 1 | `Keep(move a);` | `Keep(global::Patina.Own.Move(ref a));` (Patina's clearing move, below) |
 | 1 | `var b = take this.f;` (or `move this.f`) | `var b = global::Patina.Own.Take(ref this.f);` |
@@ -192,18 +192,18 @@ where T : IDisposable?` (stores, then drops the old value through a constrained 
 
 ### Where phase 1 differs from the spec above, and why
 
-- **Output files are `*.keen.cs`, not `*.g.cs`.** Roslyn treats `.g.cs` files (and `<auto-generated>` headers) as
+- **Output files are `*.ks.cs`, not `*.g.cs`.** Roslyn treats `.g.cs` files (and `<auto-generated>` headers) as
   generated code, and Patina, like most analyzers, skips generated code: it would never check the lowered code.
 - **Rule 1 lowers `move x` on a local or parameter to `Own.Move(ref x)`, not `Own.Take(ref x)`.** See
   [Patina interplay](#patina-interplay). Fields still use `Own.Take`, and so does rule 2.
 - **Rule 3 covers by-value owned parameters too.** design.md says a by-value owned parameter takes ownership, so a
-  `.keen` method's owned parameters get `[Owns]` and are dropped when the method returns. Borrowing is `in` or `ref`.
+  `.ks` method's owned parameters get `[Owns]` and are dropped when the method returns. Borrowing is `in` or `ref`.
   An expression-bodied member with owned parameters becomes a block body.
 - **Two more diagnostics, KEEN006 and KEEN007** (see [Patina interplay](#patina-interplay)).
 - **Owned fields lose `readonly`**: dropping and `take` write them.
-- **A hand-written `Dispose()` in a `.keen` class runs first**, like Rust's `Drop::drop`, and the compiler drops the
+- **A hand-written `Dispose()` in a `.ks` class runs first**, like Rust's `Drop::drop`, and the compiler drops the
   fields after it (`try { body } finally { field drops }`). The compiler-written `Dispose` is `virtual` on an unsealed
-  class; a `.keen` class derived from another overrides it and calls `base.Dispose()` last.
+  class; a `.ks` class derived from another overrides it and calls `base.Dispose()` last.
 - **Several owned declarators in one statement** (`Res a = ..., b = ...;`) are split, so `a` is dropped even when
   `b`'s initializer throws. An owned local declared without an initializer starts as `default!`.
 - **Rule 4 covers fields only.** Array elements are phase 2. Reassigning an owned *local* stays a plain assignment:
@@ -212,10 +212,10 @@ where T : IDisposable?` (stores, then drops the old value through a constrained 
 
 ### `#line` mapping
 
-The lowered file uses classic `#line N "path.keen"` directives. Every token copied from the source carries its `.keen`
+The lowered file uses classic `#line N "path.ks"` directives. Every token copied from the source carries its `.ks`
 line and column, and the writer emits a directive only where a line would otherwise map wrong, padding a token that
-had to move to its original column. So C# and Patina diagnostics land on the right `.keen` line, and on the right
-column for lines the lowering did not rewrite. Sequence points and stack traces show `.keen` lines (tested). The
+had to move to its original column. So C# and Patina diagnostics land on the right `.ks` line, and on the right
+column for lines the lowering did not rewrite. Sequence points and stack traces show `.ks` lines (tested). The
 `try`/`finally` scaffolding is `#line hidden`; the drops map to the closing brace of their scope, where the debugger
 shows the value going out of scope; the compiler-written `Dispose` maps to the class declaration line. Span directives
 (`#line (l, c) - (l, c)`) were not needed for line accuracy.
@@ -243,9 +243,9 @@ see the end of this section):
    dropped at scope end: two owners at run time. Keen# requires `move` there anyway (design.md), so the compiler
    reports it: **KEEN006**. The opposite, `move` into a parameter that only borrows, would empty the variable with no
    new owner (Patina counts it as an unverifiable transfer, PAT019 at Info): **KEEN007**.
-4. **Generated code is skipped** (above): the reason for `*.keen.cs`.
+4. **Generated code is skipped** (above): the reason for `*.ks.cs`.
 
-Checked and fine: an implicit copy `var b = a;` is PAT010 at the `.keen` line (since Patina 1.3.0, also PAT002 at the
+Checked and fine: an implicit copy `var b = a;` is PAT010 at the `.ks` line (since Patina 1.3.0, also PAT002 at the
 drop of `a`, below); a move inside a loop of a local declared outside it is PAT012; `Own.Take(ref this.f)?.Dispose()` in the compiler-written
 `Dispose` satisfies PAT006; `Drop.Replace` builds in KeenSharp.Core under strict Patina; struct owned values
 (`Lease<T>`) in locals, parameters and fields are quiet; the samples are quiet. PatinaStrict matters: PAT010 and
@@ -271,10 +271,10 @@ gone, and the whole solution builds under strict Patina with no suppression. Two
 - Owned values held by `out var` declarations, pattern variables, `foreach` variables and `using` locals are left to
   C# and Patina (no compiler-written drop). Lambda parameters are not owned. Auto-properties of owned type are not
   dropped; use a field. Primary-constructor parameters are not owned.
-- Owned structs, owned arrays, allocators, `new` resolution and consuming methods (phase 2). A `.keen` struct is plain
+- Owned structs, owned arrays, allocators, `new` resolution and consuming methods (phase 2). A `.ks` struct is plain
   C#.
 - A partial owned class split across files gets its `Dispose` in its first declaration, and drops the owned fields of
-  its `.keen` parts only.
+  its `.ks` parts only.
 - `move`/`take` are keywords only before an identifier or `this`: a type named `move` used in
   a declaration (`move x;`) would be misread.
 
@@ -282,16 +282,16 @@ gone, and the whole solution builds under strict Patina with no suppression. Two
 
 Phase 2 is in `src/KeenSharp.Compiler` (the desugarer, `OwnershipFacts`, and `Lowerer.Phase2.cs` next to the phase 1
 rules), `src/KeenSharp.Core` (`OwnedArray<T>`, `OwnerArray<T>`, `Pool<T>.New(int)`), `samples/Keen.Samples`
-(`Builder.keen`, `Router.keen`), `spike/CellBuffer.Keen`, and the tests in `tests/KeenSharp.Compiler.Tests`
+(`Builder.ks`, `Router.ks`), `spike/CellBuffer.Keen`, and the tests in `tests/KeenSharp.Compiler.Tests`
 (`Phase2LoweringTests` and additions to the desugar, shape and diagnostic tests), `tests/KeenSharp.Core.Tests`
 (`OwnedArrayTests`) and `tests/CellBuffer.Tests`.
 
 ### The terminal port
 
-`spike/CellBuffer.Keen/KeenTerminal.keen` is `CellBuffer.Pooled`'s `PooledTerminal` line for line, with no hand-written
+`spike/CellBuffer.Keen/KeenTerminal.ks` is `CellBuffer.Pooled`'s `PooledTerminal` line for line, with no hand-written
 `Dispose` call. What the C# version did by hand and the Keen# version leaves to the compiler:
 
-| `PooledTerminal.cs` (hand-written) | `KeenTerminal.keen` |
+| `PooledTerminal.cs` (hand-written) | `KeenTerminal.ks` |
 | --- | --- |
 | `[Owns] Pool<BufferCell> _pool;` declared first, with a comment about drop order | `using Pool<BufferCell> pool;`: an allocator, dropped after everything else the terminal owns |
 | `Line[]` rented from `ArrayPool<Line>.Shared`, cleared, returned on every resize and in `Dispose` | `OwnerArray<Line> _lines;` and `_lines = new OwnerArray<Line>(Lease<Line>.Rent(n));`: an owned array of owned lines, rented explicitly; assigning drops the old ring (since Dec 14, 2026; it was `new Line[n]`) |
@@ -345,7 +345,7 @@ recover most of it, and is a compiler optimization left for later.
 
 ### How the rules came out
 
-| Rule | `.keen` | Lowered |
+| Rule | `.ks` | Lowered |
 | --- | --- | --- |
 | 5 | `struct Line { public byte[] Cells; public bool Wrapped; }` | `[global::Patina.Owned] struct Line : global::System.IDisposable { [global::Patina.Owns] public global::KeenSharp.OwnedArray<byte> Cells; ... public void Dispose() { global::Patina.Own.Take(ref this.Cells).Dispose(); } }` |
 | 6 | `private Res[] _items;` | `[global::Patina.Owns] private global::KeenSharp.OwnerArray<Res> _items;` |
@@ -372,7 +372,7 @@ it doesn't report them.
 
 ### Where phase 2 differs from the spec above, and why
 
-- **Which `T[]` is owned.** A rank-1 `T[]` written in a `.keen` field, parameter, return type or property is an owned
+- **Which `T[]` is owned.** A rank-1 `T[]` written in a `.ks` field, parameter, return type or property is an owned
   array. A local is one when it is declared `T[] a;`, or initialized (`var` or `T[]`) with `new T[n]`, `new(x) T[n]`, a
   call returning an owned array, or a `move`/`take` of one. Not owned, so still plain arrays: `params` parameters, a
   static `Main`'s arguments, static fields, and locals or fields initialized with a GC array (`{ 1, 2 }`, `[1, 2]`,
@@ -419,13 +419,13 @@ it doesn't report them.
   for a later use is then "used after it was moved" rather than "consumed by 'Build()'".
 - **`[ReturnsThis]` is inferred, on classes only.** The fluent steps are plain methods that return `this`; Patina needs
   `[ReturnsThis]` to treat `b.Url(u);` as a borrow of `b` and `new B().Url(u).Build()` as one owner flowing through the
-  chain. The compiler emits it on a non-abstract instance method of a `.keen` class whose every return is `this` (in
+  chain. The compiler emits it on a non-abstract instance method of a `.ks` class whose every return is `this` (in
   parentheses or a cast too; returns inside lambdas and local functions don't count), returning the class, a base class
   or an interface of it, and not async. A struct's `return this` is a copy, not the receiver, so structs don't get it.
 - **Disposable parameters borrow.** design.md says a by-value parameter of an owned type takes ownership; for the
-  `IDisposable` rule that would close every `Stream` or `Socket` passed to a `.keen` method (Router's `Pump(Socket)`).
+  `IDisposable` rule that would close every `Stream` or `Socket` passed to a `.ks` method (Router's `Pump(Socket)`).
   So a value is owned by the `IDisposable` rule only where the code creates it: a local initialized by `new` or a call
-  (not a variable, field or property read), or a field of a `.keen` owned type that some assignment in the type gives a
+  (not a variable, field or property read), or a field of a `.ks` owned type that some assignment in the type gives a
   created value. `Task` and its subclasses are excluded (disposing a running task throws).
 - **KEEN008 is info**, printed as `info KEEN008` by the CLI (MSBuild shows it as a message); the `using var` stays C#.
 
@@ -444,10 +444,10 @@ What phase 2 found, against Patina.NET 1.2.0:
    `Memory<T>`) is PAT026. Those types hold the array and never copy an element, so `KeenSharp.Core` suppresses PAT026
    around those three lines.
 4. **Consuming methods** (since Patina 1.3.0, `[ConsumesThis]`). `b.Build()` and `(move b).Build()` both lower to
-   `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at the `.keen` line and `b`'s own drop is quiet. Inside the
+   `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at the `.ks` line and `b`'s own drop is quiet. Inside the
    method, Patina treats `this` like an `[Owns]` parameter; the compiler's `this.Dispose()` in the `finally` releases it
    on every path, so PAT001 is quiet, also when the body took some fields first. A call on an `in` parameter is PAT028
-   at the `.keen` line. A fluent chain on a temporary, with the inferred `[ReturnsThis]` on its steps, is quiet.
+   at the `.ks` line. A fluent chain on a temporary, with the inferred `[ReturnsThis]` on its steps, is quiet.
 5. **An explicit `Dispose()` on an owned local is PAT004** at the compiler's drop ("may already have been released"):
    correct, since Keen# code doesn't call `Dispose`.
 

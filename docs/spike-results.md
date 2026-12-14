@@ -190,7 +190,7 @@ the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over p
 
 ## Milestone 2: the Keen# port
 
-`spike/CellBuffer.Keen` is `CellBuffer.Pooled` written in Keen# (`KeenTerminal.keen`, no hand-written `Dispose`
+`spike/CellBuffer.Keen` is `CellBuffer.Pooled` written in Keen# (`KeenTerminal.ks`, no hand-written `Dispose`
 calls), compiled by the Keen# compiler and clean under the allocation check (96 methods, 0 violations, nothing exempted). It
 passes the same behavior tests, differential fuzzer and allocation tests. Against the hand-written `Pooled` it
 allocates the same (nothing in steady state) and runs within noise on print, erase, resize and scroll at capacity;
