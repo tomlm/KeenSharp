@@ -12,24 +12,24 @@ tears it down. Last, it checks the long-lived tree. The benchmark runs at `n = 2
 **Rules.** Every node must be allocated individually. A program may not implement its own arena, pool or free list,
 but it may use a library's memory pool. That is how the fastest Rust entries use `bumpalo` or `typed-arena`, and how C
 uses APR pools. KeenSharp.Core and KeenSharp.Native are libraries, so the Keen# variants follow the same rule: the
-programs contain no pool logic, and the one allocator added for them (`ObjectArena<T>`) is library code in
-`src/KeenSharp.Core`, with its own tests.
+programs contain no pool logic, and the arenas they use (`Arena`, which recycles objects per class, and
+`NativeArena`) are library code in `src/KeenSharp.Core` and `src/KeenSharp.Native`, with their own tests.
 
 ## The variants
 
 | Variant | Backing | How nodes are allocated | Parallelism |
 | --- | --- | --- | --- |
-| [`binarytrees.ks`](binarytrees.ks) | Managed `Arena` (or native, with `using new NativeArena()`) | Plain `new TreeNode(...)`, served by a block-scoped `using new Arena()` per tree | 4 workers, each taking every 4th tree of every depth |
+| [`binarytrees.ks`](binarytrees.ks) | Managed `Arena` (or native, with `new NativeArena()`) | `new(arena) TreeNode(...)`, from an arena per tree; `BottomUpTree<TArena>(ref TArena arena, ...)` takes it as a generic struct parameter | 4 workers, each taking every 4th tree of every depth |
 | [`BinaryTrees.Keen`](BinaryTrees.Keen/BinaryTrees.Keen.csproj) | Managed, reused | `binarytrees.ks` compiled by the Keen# compiler: `TreeNode` objects recycled by the `Arena` (`Arena.NewObject<TreeNode>()`) | As the `.ks` |
 | [`BinaryTrees.KeenNative`](BinaryTrees.KeenNative/BinaryTrees.KeenNative.csproj) | Native | The same `binarytrees.ks` compiled with `Arena` meaning `NativeArena`: `TreeNode` becomes a struct behind `TreeNode*` | As the `.ks` |
 | [`BinaryTrees.CSharpGC`](BinaryTrees.CSharpGC/Program.cs) | GC heap (plain C#) | `new TreeNode(...)` on the GC heap: the published fastest C# program, C# naot #2 | Per depth, 4 `Task.Run` tasks splitting that depth's trees (as published) |
-| [`BinaryTrees.PooledGC`](BinaryTrees.PooledGC/Program.cs) | Managed, reused | GC objects recycled by `KeenSharp.ObjectArena<TreeNode>`, one per worker, `Reset()` after every tree | As the `.ks`: 4 long-lived workers, one arena each |
+| [`BinaryTrees.PooledGC`](BinaryTrees.PooledGC/Program.cs) | Managed, reused | GC objects recycled by a `KeenSharp.Arena` (`NewObject<TreeNode>()`), one per worker, `Reset()` after every tree | As the `.ks`: 4 long-lived workers, one arena each |
 | [`BinaryTrees.NoGC`](BinaryTrees.NoGC/Program.cs) | Native | `TreeNode` lowered to an unmanaged struct handled by `TreeNode*`, allocated from `KeenSharp.Native.NativeArena` (one per worker, `Reset()` after every tree) | As the `.ks` |
 | [`rust/`](rust/) | n/a | Rust #5: a `bumpalo::Bump` per tree | rayon over depths and over each depth's trees |
 
 `PooledGC` and `NoGC` are the `.ks` file lowered by hand, the way the compiler should lower it for each backing:
-`using new Arena()` and `using new NativeArena()`. That one line is the only difference in the source; there is no
-language mode. (The project names predate dropping the verification levels.) Their comments name the Keen# construct
+`new Arena()` and `new NativeArena()` where the arenas are created. That is the only difference in the source; there is
+no language mode. The hand lowerings pass the concrete arena type (`ref Arena`, `ref NativeArena`). (The project names predate dropping the verification levels.) Their comments name the Keen# construct
 each piece comes from.
 
 `Keen` and `KeenNative` are the compiler's output for the same two backings (milestone 2, phase 3; see
@@ -37,20 +37,20 @@ each piece comes from.
 makes the one-line switch as a build setting, a `global using Arena = KeenSharp.Native.NativeArena;` in its harness, so
 the file stays the same. The lowered code is in `obj/<config>/net10.0/keen/binarytrees.ks.cs`. It has the hand
 lowerings' structure: one arena per worker, hoisted out of both loops and reset after every tree, with `BottomUpTree`
-taking it as a hidden `ref` parameter. With `Arena`, `new TreeNode(l, r)` is `TreeNode.__KeenNew(ref arena, l, r)`, an
+taking it as a generic `ref` parameter. With `Arena`, `new TreeNode(l, r)` is `TreeNode.__KeenNew(ref arena, l, r)`, an
 object from `Arena.NewObject<TreeNode>()` with the constructor body run on it. With `NativeArena`, `TreeNode` is an
 unmanaged struct and the same call takes a zeroed block from `Allocator.New<TreeNode, TAlloc>`. Each harness is a
 `Program.cs` that calls the `.ks` file's `Run` through BenchHost.
 
-- **The managed lowering (`PooledGC`).** KeenSharp.Core's managed `Arena` serves only `unmanaged` values, so an
-  arena serving an owned class gets a typed object arena for it, `ObjectArena<TreeNode>`. `new TreeNode(l, r)` becomes `arena.New()`
+- **The managed lowering (`PooledGC`).** KeenSharp.Core's managed `Arena` serves values from byte chunks and objects
+  from a reusable list per class beside them. `new(arena) TreeNode(l, r)` becomes `arena.NewObject<TreeNode>()`
   followed by the constructor body run on the recycled object (`Init(l, r)`, which assigns every field). After the
   first tree of the largest size, every tree reuses the same objects, so the steady state makes no GC allocations.
 - **The native lowering (`NoGC`)** follows design.md's "owned class with a native allocator in scope → struct handle
   over native memory". `new TreeNode(l, r)` becomes `Allocator.New<TreeNode, NativeArena>(ref arena)` plus the constructor
   body. `NativeArena` chunks never move, so the pointers stay valid until `Reset()`. Nothing touches the GC heap
   outside setup and output.
-- **Arena hoisting.** The `.ks` puts `using new Arena()` inside the per-tree loop body, as Rust #5 makes a `Bump`
+- **Arena hoisting.** The `.ks` declares `var arena = new Arena();` inside the per-tree loop body, as Rust #5 makes a `Bump`
   per tree. Both lowerings hoist it to one arena per worker and turn the end of the block into `Reset()`: same
   semantics (every node is freed at the closing brace), no arena setup per tree.
 - **Threads.** KeenSharp arenas are single-threaded, so no arena is shared across threads. The published C# program
@@ -101,8 +101,7 @@ n < 6 against the closed form (a depth-d tree has 2^(d+1) − 1 nodes), and chec
 These were phase 3 of [milestone 2](../../docs/milestone2.md), and all but the last are done
 ([Phase 3 as built](../../docs/milestone2.md#phase-3-as-built) has the details):
 
-1. **Owned classes allocated from a scope allocator.** Done. With `using new Arena()` in scope, `new TreeNode(...)`
-   comes from the arena: one `Arena` serves every class through `Arena.NewObject<T>()`, a reusable object list per class
+1. **Owned classes allocated from an arena.** Done. `new(arena) TreeNode(...)` comes from the arena: one `Arena` serves every class through `Arena.NewObject<T>()`, a reusable object list per class
    beside its byte chunks. With a `NativeArena` the class becomes a struct over native memory (item 8).
 2. **Constructors run on allocator memory.** Done. `new C(args)` lowers to `C.__KeenNew(ref arena, args)`: take an
    object (or a zeroed native block), then run the constructor body on it (`__KeenInit`). On a reused object the
@@ -116,11 +115,12 @@ These were phase 3 of [milestone 2](../../docs/milestone2.md), and all but the l
 5. **Recursion that returns owned values.** Done. Arena classes aren't owned (the arena frees them), so the
    temporaries flow into the constructor with nothing to move. Arena objects are shared freely within their arena, so
    there is no use-after-move check for them; their rule is the region (below).
-6. **An allocator that flows into callees.** Done. `uses allocator` lowers to a hidden first parameter
-   `ref __TKeenAlloc __keenAlloc`, generic over the allocator type, and each call passes the caller's innermost
-   allocator (KEEN009 when there is none).
-7. **Arena hoisting.** Done. An unnamed `using new Arena();` that starts a loop body becomes one arena before the
-   outermost loop it can leave, reset in a `finally` at the end of every iteration.
+6. **An allocator that flows into callees.** Done. First as `uses allocator` (a hidden generic parameter), now an
+   explicit one: `BottomUpTree<TArena>(ref TArena arena, int depth) where TArena : struct, IArena`, and each call passes
+   `ref arena`. The result belongs to the caller's arena (`[return: RegionOf(nameof(arena))]`).
+7. **Arena hoisting.** Done. An arena declared by the first statement of a loop body, and only allocated from, called
+   on and passed by `ref` there, becomes one arena before the outermost loop it can leave, reset in a `finally` at the
+   end of every iteration.
 8. **The native class-to-struct lowering.** Done. `class TreeNode` becomes `unsafe struct TreeNode`, references become
    `TreeNode*`, `left.ItemCheck()` becomes `left->ItemCheck()`, `left is null` becomes `left == null`.
 9. **Borrows across threads.** Still open. The `.ks` file now runs its workers under `Parallel.For`, whose lambdas
@@ -215,6 +215,12 @@ Reading them:
   LLVM on a recursive hot loop), the zeroing (bumpalo writes the node directly), and the disposed-arena check per node.
 - This machine varies from run to run: an earlier run (before the compiled variants existed) had `bump_single` at
   3.09 s and `box_single` at 49 s. Compare within one table.
+
+### Explicit allocators
+
+The results above were measured with `using new` and `uses allocator`. `binarytrees.ks` now uses explicit allocators
+(`new(arena) TreeNode(...)`, `BottomUpTree<TArena>(ref TArena arena, ...)`), and the native nodes come from
+`IArena.New<TreeNode>()` rather than `IAllocator.Allocate(size, alignment)`; the table hasn't been remeasured since.
 
 ## Rust
 

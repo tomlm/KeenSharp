@@ -23,7 +23,7 @@ namespace KeenSharp.Compiler;
 ///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
 ///   allocators.</item>
 ///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
-///   consuming methods (rule 10, <c>[ConsumesThis]</c>, and <c>[ReturnsThis]</c> inferred).</item>
+///   consuming methods (rule 10, <c>[Consuming]</c>, and <c>[return: This]</c> inferred).</item>
 /// </list>
 /// Every token copied from the source carries its <c>.ks</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
@@ -136,7 +136,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var marker = MarkerName(node);
         if (marker is null)
         {
-            return AddCallerAllocator(node, LowerConsumingCall(node) ?? (ExpressionSyntax)base.VisitInvocationExpression(node)!);
+            return LowerConsumingCall(node) ?? (ExpressionSyntax)base.VisitInvocationExpression(node)!;
         }
 
         if (marker == "NewIn")
@@ -368,18 +368,22 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
     /// </summary>
     private List<StatementSyntax> LowerStatements(IReadOnlyList<StatementSyntax> statements, int start, DropSite site)
     {
-        if (start == 0)
+        if (start == 0 && LowerHoistedBody(statements, site) is { } hoisted)
         {
-            CheckBlockAllocators(statements);
-            if (LowerHoistedBody(statements, site) is { } hoisted)
-            {
-                return hoisted;
-            }
+            return hoisted;
         }
 
         var output = new List<StatementSyntax>();
         for (var i = start; i < statements.Count; i++)
         {
+            var next = i + 1;
+            if (statements[i] is LocalDeclarationStatementSyntax spanDeclaration
+                && LowerPoolSpanDeclaration(spanDeclaration, () => LowerStatements(statements, next, site), site) is { } spanFromPool)
+            {
+                output.AddRange(spanFromPool);
+                return output;
+            }
+
             if (statements[i] is LocalDeclarationStatementSyntax declaration && RegisterOwnedLocals(declaration) is { Count: > 0 } owned)
             {
                 var rest = LowerStatements(statements, i + 1, site);
@@ -402,8 +406,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             return owned;
         }
 
-        var allocator = IsAllocatorDeclaration(declaration);
-        if (!declaration.UsingKeyword.IsKind(SyntaxKind.None) && !allocator)
+        if (!declaration.UsingKeyword.IsKind(SyntaxKind.None))
         {
             // A C# using declaration: C# disposes it. On a value Keen# would drop anyway, the 'using' is redundant.
             if (declaration.Declaration.Variables.Any(IsOwnedLocal))
@@ -417,7 +420,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
 
         for (var i = 0; i < declaration.Declaration.Variables.Count; i++)
         {
-            if (_model.GetDeclaredSymbol(declaration.Declaration.Variables[i]) is ILocalSymbol local && (allocator || IsOwnedLocal(declaration.Declaration.Variables[i])))
+            if (_model.GetDeclaredSymbol(declaration.Declaration.Variables[i]) is ILocalSymbol local && IsOwnedLocal(declaration.Declaration.Variables[i]))
             {
                 owned[i] = local;
                 _managed.Add(local);
@@ -449,7 +452,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var variables = declaration.Declaration.Variables;
         var type = (TypeSyntax)Visit(declaration.Declaration.Type)!;
         var statementIndent = IndentOf(declaration.GetFirstToken());
-        var stripUsing = !declaration.UsingKeyword.IsKind(SyntaxKind.None);   // an allocator: the compiler drops it
 
         // One statement per declarator, so each owned local is dropped even when a later initializer throws.
         var pieces = new List<LocalDeclarationStatementSyntax>();
@@ -477,12 +479,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
                 piece = ((LocalDeclarationStatementSyntax)VisitLocalDeclarationStatementHeader(declaration))
                     .WithDeclaration(VariableDeclaration(pieceType, SingletonSeparatedList(variable)))
                     .WithSemicolonToken(semicolon);
-                if (stripUsing)
-                {
-                    var usingTrivia = piece.UsingKeyword.LeadingTrivia;
-                    piece = piece.WithUsingKeyword(default).WithAwaitKeyword(default);
-                    piece = piece.ReplaceToken(piece.GetFirstToken(), piece.GetFirstToken().WithLeadingTrivia(usingTrivia));
-                }
             }
             else
             {
@@ -598,15 +594,10 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         }
         else if (InfersReturnsThis(node, symbol))
         {
-            visited = AddAttribute(visited, "global::Patina.ReturnsThis");
+            visited = AddAttribute(visited, "return: global::Patina.This");
         }
 
-        if (Allocators.UsesAllocator(symbol))
-        {
-            visited = LowerUsesAllocatorMethod(node, visited, symbol);
-        }
-
-        return visited;
+        return AddResultRegion(visited, symbol);
     }
 
     public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
@@ -640,9 +631,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
         }
 
-        return _model.GetDeclaredSymbol(node) is IMethodSymbol symbol && Allocators.UsesAllocator(symbol)
-            ? LowerUsesAllocatorFunction(node, visited, symbol)
-            : visited;
+        return visited;
     }
 
     private List<(int Index, IParameterSymbol Symbol)> RegisterOwnedParameters(ParameterListSyntax list)
@@ -900,11 +889,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = visited.WithDeclaration(visited.Declaration.WithType(LowerDeclaredType(field.Type, visited.Declaration.Type)));
         }
 
-        if (OwnershipFacts.IsAllocatorField(field))
-        {
-            visited = RemoveAllocatorAttribute(visited);
-        }
-
         // A static allocator (design.md's AppPools.Buffers) lives for the whole app: the field owns it, and nothing
         // drops it. [Owns] tells Patina so; 'new(AppPools.Buffers) T[n]' then allocates from it.
         if (field.IsStatic && Allocators.IsAllocatorType(field.Type)
@@ -913,8 +897,8 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             return AddAttribute(visited, "global::Patina.Owns");
         }
 
-        var arenaField = IsArenaClassField(field);
-        if (!StripsReadOnly(field) && !arenaField)
+        var reusedField = IsReusedClassField(field);
+        if (!StripsReadOnly(field) && !reusedField)
         {
             return visited;
         }
@@ -932,7 +916,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             }
         }
 
-        return arenaField || field.GetAttributes().Any(a => a.AttributeClass?.Name == "OwnsAttribute")
+        return !StripsReadOnly(field) || field.GetAttributes().Any(a => a.AttributeClass?.Name == "OwnsAttribute")
             ? visited
             : AddAttribute(visited, "global::Patina.Owns");
     }
@@ -945,7 +929,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             return LowerNativeClass(node, visited, symbol);
         }
 
-        return AddUnsafe(node, LowerArenaClass(node, LowerOwnedType(node, visited)));
+        return AddUnsafe(node, LowerPooledClass(node, LowerArenaClass(node, LowerOwnedType(node, visited))));
     }
 
     public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
@@ -963,7 +947,6 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             return visited;
         }
 
-        CheckTypeAllocators(symbol);
         visited = AddOrExtendDispose(node, visited, symbol);
         if (!symbol.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_IDisposable))
         {
@@ -1018,6 +1001,11 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var memberIndent = IndentOf(original.CloseBraceToken) + "    ";
         var nl = _newLine;
         var drops = fields.Select(f => "global::Patina.Own.Take(ref this." + Escape(f.Name) + (NeedsClearSuppression(f) ? "!" : string.Empty) + ")" + (OwnershipFacts.IsNullable(f.Type) ? "?" : string.Empty) + ".Dispose();").ToList();
+        if (_facts.IsPooledClass(symbol))
+        {
+            // Last: back to the pool it came from (nothing for an object from the heap), after its cleanup.
+            drops.Add("global::KeenSharp.InstancePool<" + FullName(symbol) + ">.ReturnToPool(this);");
+        }
 
         var handWritten = original.Members.OfType<MethodDeclarationSyntax>()
             .FirstOrDefault(m => m.Identifier.ValueText == "Dispose" && m.ParameterList.Parameters.Count == 0 && m.Arity == 0
@@ -1063,9 +1051,10 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         }
 
         var modifier = ownedBase ? "override " : symbol.IsSealed || symbol.TypeKind == TypeKind.Struct ? string.Empty : "virtual ";
-        var summary = fields.Any(OwnershipFacts.IsAllocatorField)
-            ? "Drops the owned fields, then the allocators, each in reverse declaration order (written by the Keen# compiler)."
-            : "Drops the owned fields, in reverse declaration order (written by the Keen# compiler).";
+        var summary = (fields.Any(OwnershipFacts.IsAllocatorField)
+            ? "Drops the owned fields, then the allocators, each in reverse declaration order"
+            : "Drops the owned fields, in reverse declaration order")
+            + (_facts.IsPooledClass(symbol) ? ", then returns the object to its pool (written by the Keen# compiler)." : " (written by the Keen# compiler).");
         var text =
             memberIndent + "/// <summary>" + summary + "</summary>" + nl +
             memberIndent + "public " + modifier + "void Dispose()" + nl +

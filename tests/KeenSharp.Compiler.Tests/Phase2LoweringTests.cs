@@ -262,14 +262,16 @@ public class Phase2LoweringTests
     // -----------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task A_Class_Allocator_Serves_New_Arrays()
-        => Assert.Equal("1,0", await RunAsync("""
+    public async Task An_Allocator_Field_Serves_New_Arrays_That_Name_It()
+        => Assert.Equal("1,0,0", await RunAsync("""
             public class Buffers
             {
-                using Pool<byte> pool = new(capacity: 2, slotLength: 16);
+                Pool<byte> pool = new(capacity: 2, slotLength: 16);
                 private byte[] _current;
+                private byte[] _plain;
 
-                public void Fill(int n) => _current = new byte[n];
+                public void Fill(int n) => _current = new(pool) byte[n];
+                public void Plain(int n) => _plain = new byte[n];   // plain 'new' is the GC heap, pool or no pool
                 public int InUse => pool.InUse;
             }
 
@@ -282,35 +284,15 @@ public class Phase2LoweringTests
                     var a = buffers.InUse;
                     buffers.Fill(4);
                     var b = buffers.InUse - 1;
-                    return a + "," + b;
+                    buffers.Plain(4);
+                    var c = buffers.InUse - 1;
+                    return a + "," + b + "," + c;
                 }
             }
             """));
 
     [Fact]
-    public async Task An_Unnamed_Class_Allocator_Serves_New_Arrays()
-        => Assert.Equal("8,16", await RunAsync("""
-            public class Frames
-            {
-                using new Pool<byte>(capacity: 2, slotLength: 16);
-                private byte[] _frame;
-                public Frames() { _frame = new byte[8]; }
-                public int Length => _frame.Length;
-            }
-
-            public static class T
-            {
-                public static string Run()
-                {
-                    var frames = new Frames();
-                    var big = new byte[16];
-                    return frames.Length + "," + big.Length;
-                }
-            }
-            """));
-
-    [Fact]
-    public async Task A_Block_Allocator_Serves_The_Rest_Of_The_Block_And_Drops_Last()
+    public async Task An_Allocator_Local_Drops_At_The_End_Of_Its_Block_After_What_Came_From_It()
         => Assert.Equal("2,0", await RunAsync("""
             public static class T
             {
@@ -318,14 +300,14 @@ public class Phase2LoweringTests
                 {
                     int inUse, after;
                     {
-                        using Pool<int> pool = new(capacity: 2, slotLength: 4);
-                        var a = new int[4];
-                        var b = new int[2];
+                        var pool = new Pool<int>(capacity: 2, slotLength: 4);
+                        var a = new(pool) int[4];
+                        var b = new(pool) int[2];
                         inUse = pool.InUse;
                         a[0] = b.Length;
                     }
                     {
-                        using var pool = new Pool<int>(capacity: 1, slotLength: 4);
+                        using var pool = new Pool<int>(capacity: 1, slotLength: 4);   // 'using' still compiles: redundant
                         after = pool.InUse;
                     }
                     return inUse + "," + after;
@@ -334,7 +316,7 @@ public class Phase2LoweringTests
             """));
 
     [Fact]
-    public async Task An_Unnamed_Block_Allocator_And_An_Explicit_Allocator()
+    public async Task Each_Allocation_Names_Its_Pool()
         => Assert.Equal("1,1,4", await RunAsync("""
             public static class T
             {
@@ -343,12 +325,127 @@ public class Phase2LoweringTests
                     var other = new Pool<long>(capacity: 1, slotLength: 4);
                     string result;
                     {
-                        using new Pool<long>(capacity: 1, slotLength: 8);
-                        var a = new long[3];
+                        var mine = new Pool<long>(capacity: 1, slotLength: 8);
+                        var a = new(mine) long[3];
                         var b = new(other) long[4];
-                        result = "1," + other.InUse + "," + b.Length;
+                        result = mine.InUse + "," + other.InUse + "," + b.Length;
                     }
                     return result;
+                }
+            }
+            """));
+
+    /// <summary>
+    /// <c>Span&lt;T&gt; buf = new(pool) T[n];</c>: the buffer's owner is hidden (a token), and the compiler returns the
+    /// buffer at the end of the block, on every path out of it, exceptions included.
+    /// </summary>
+    [Fact]
+    public async Task A_Span_From_A_Pool_Is_Returned_At_The_End_Of_The_Block_And_On_An_Exception()
+        => Assert.Equal("1,0,0,0", await RunAsync("""
+            public static class T
+            {
+                public static string Run()
+                {
+                    var pool = new Pool<byte>(capacity: 1, slotLength: 16);
+                    int during;
+                    {
+                        Span<byte> buf = new(pool) byte[8];
+                        buf.Fill(7);
+                        during = pool.InUse;
+                    }
+                    var after = pool.InUse;
+                    try
+                    {
+                        Fail(ref pool, 4);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+
+                    var afterThrow = pool.InUse;
+                    for (var i = 0; i < 3; i++)
+                    {
+                        Span<byte> again = new(pool) byte[16];   // capacity 1: only works if each pass returns it
+                        again[0] = (byte)i;
+                        if (i == 1)
+                        {
+                            continue;
+                        }
+                    }
+
+                    return during + "," + after + "," + afterThrow + "," + pool.InUse;
+                }
+
+                static void Fail(ref Pool<byte> pool, int n)
+                {
+                    Span<byte> buf = new(pool) byte[n];
+                    buf[0] = 1;
+                    throw new InvalidOperationException("after renting");
+                }
+            }
+            """));
+
+    [Fact]
+    public async Task A_Span_From_A_Generic_Pool_Parameter_Takes_Either_Backing()
+        => Assert.Equal("12,12,0,0", await RunAsync("""
+            public static class T
+            {
+                public static string Run()
+                {
+                    var managed = new Pool<int>(capacity: 1, slotLength: 4);
+                    var native = new KeenSharp.Native.NativePool<int>(capacity: 1, slotLength: 4);
+                    return Sum(ref managed) + "," + Sum(ref native) + "," + managed.InUse + "," + native.InUse;
+                }
+
+                static int Sum<TPool>(ref TPool pool)
+                    where TPool : struct, IBufferPool<int>
+                {
+                    Span<int> numbers = new(pool) int[4];
+                    numbers.Fill(3);
+                    var sum = 0;
+                    foreach (var n in numbers)
+                    {
+                        sum += n;
+                    }
+
+                    return sum;
+                }
+            }
+            """));
+
+    [Fact]
+    public void A_Span_From_A_Pool_Lowers_To_Rent_And_A_Return_In_A_Finally()
+    {
+        var lowered = Keen.LowerText("""
+            using System;
+            using KeenSharp;
+
+            public static class T
+            {
+                public static int Run(ref Pool<byte> pool)
+                {
+                    Span<byte> buf = new(pool) byte[8];
+                    return buf.Length;
+                }
+            }
+            """);
+        Assert.Contains("scoped Span<byte> buf = pool.Rent(8, out var __keenBuf0);", lowered);
+        Assert.Contains("pool.Return(__keenBuf0);", lowered);
+    }
+
+    [Fact]
+    public async Task A_Span_From_An_Arena_Is_Freed_With_It()
+        => Assert.Equal("12,0", await RunAsync("""
+            public static class T
+            {
+                public static string Run()
+                {
+                    var arena = new Arena();
+                    Span<int> numbers = new(arena) int[3];
+                    numbers.Fill(4);
+                    var sum = numbers[0] + numbers[1] + numbers[2];
+                    arena.Reset();
+                    return sum + "," + arena.Allocated;
                 }
             }
             """));
@@ -380,11 +477,11 @@ public class Phase2LoweringTests
             """));
 
     // -----------------------------------------------------------------------------------------------------------------
-    // Consuming methods (rule 10): [ConsumesThis]
+    // Consuming methods (rule 10): [Consuming]
     // -----------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A <c>[ConsumesThis]</c> method drops its receiver when it returns, once: the call moves the local with a clearing
+    /// A <c>[Consuming]</c> method drops its receiver when it returns, once: the call moves the local with a clearing
     /// move, so its own drop at the end of the block finds it empty. <c>(move c).Build()</c> still works.
     /// </summary>
     [Fact]
@@ -396,7 +493,7 @@ public class Phase2LoweringTests
 
                 public Builder(string name) => _part = new Res(name);
 
-                [Patina.ConsumesThis]
+                [Patina.Consuming]
                 public string Build()
                 {
                     Log.Add("build " + _part.Name);
@@ -422,7 +519,7 @@ public class Phase2LoweringTests
             }
             """));
 
-    /// <summary>An owned struct's <c>[ConsumesThis]</c> method drops the receiver too; the caller's copy is left empty.</summary>
+    /// <summary>An owned struct's <c>[Consuming]</c> method drops the receiver too; the caller's copy is left empty.</summary>
     [Fact]
     public async Task A_Consuming_Method_On_An_Owned_Struct()
         => Assert.Equal("complete h,drop h,after", await RunAsync("""
@@ -432,7 +529,7 @@ public class Phase2LoweringTests
 
                 public Handle(string name) => Part = new Res(name);
 
-                [Patina.ConsumesThis]
+                [Patina.Consuming]
                 public string Complete()
                 {
                     Log.Add("complete " + Part.Name);
@@ -474,7 +571,7 @@ public class Phase2LoweringTests
                     return this;
                 }
 
-                [Patina.ConsumesThis] public Request Build() => new Request(take _body!);
+                [Patina.Consuming] public Request Build() => new Request(take _body!);
             }
 
             public static class T
@@ -487,7 +584,7 @@ public class Phase2LoweringTests
                     }
                     {
                         var b = new RequestBuilder();
-                        b.Body("y");                // a borrow of 'b' ([ReturnsThis], inferred)
+                        b.Body("y");                // a borrow of 'b' ([return: This], inferred)
                         var request = b.Build();
                         Log.Add("built " + request.Name);
                     }

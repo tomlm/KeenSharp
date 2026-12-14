@@ -7,9 +7,11 @@
 // allocated individually; a program may not write its own arena, pool or free list, but may use a library's.
 // `Arena` is KeenSharp.Core's, the way the fastest Rust entry uses the bumpalo crate.
 //
-// Managed or native is chosen where memory is allocated, and nowhere else: `using new Arena()` gives nodes that are
-// recycled GC objects; change each one to `using new NativeArena()` (KeenSharp.Native) and the nodes live in native
-// memory. Nothing else in the program changes. Main is plain C#: thread setup and output allocate, as in any C#.
+// Every node says where its memory comes from: `new(arena) TreeNode(...)`. Managed or native is chosen where an arena is
+// created, and nowhere else: `new Arena()` gives nodes that are recycled GC objects; change each one to
+// `new NativeArena()` (KeenSharp.Native) and the nodes live in native memory. BottomUpTree takes the arena as a generic
+// struct parameter, so it is the same code for both, specialized per arena type. Main is plain C#: thread setup and
+// output allocate, as in any C#.
 //
 // Main is the program as published. Run is its body with the depth, the worker count and the output as parameters, so
 // BinaryTrees.Keen's harness (BenchHost: "\n" line endings, a --workers option, a --stats line) and the tests can
@@ -22,13 +24,13 @@ using KeenSharp;
 
 namespace BinaryTrees;
 
-// An owned class: each node owns its two children, so dropping a node drops its subtree. When the node came from an
-// arena, that drop does nothing; the arena releases every node at once at the end of its block.
+// A class allocated from an arena: the arena frees every node at once when it drops (or is reset), so a node has no
+// drop of its own. Nodes are shared freely inside their arena and can't leave it.
 class TreeNode
 {
     TreeNode? left, right;
 
-    // By-value parameters take ownership: the children move into the new node.
+    // The children belong to the same arena as the new node.
     public TreeNode(TreeNode? left, TreeNode? right)
     {
         this.left = left;
@@ -38,14 +40,13 @@ class TreeNode
     // `this` is borrowed, and so are the children it recurses into: checking a tree consumes nothing.
     public int ItemCheck() => left is null ? 1 : 1 + left.ItemCheck() + right!.ItemCheck();
 
-    // Plain `new`, served by whatever arena the caller has in scope. `uses allocator` is design.md's candidate
-    // syntax for its open question "should a method be able to opt in to its caller's allocator?"; without it, `new`
-    // in a method with no allocator of its own would fall back to the heap. The results are temporaries, so they
-    // move into the new node with no `move`.
-    public static TreeNode BottomUpTree(int depth) uses allocator
+    // The caller's arena, as a generic struct parameter: Arena or NativeArena, each with its own specialized code. The
+    // tree is built in it, and belongs to it.
+    public static TreeNode BottomUpTree<TArena>(ref TArena arena, int depth)
+        where TArena : struct, IArena
         => depth > 0
-            ? new TreeNode(BottomUpTree(depth - 1), BottomUpTree(depth - 1))
-            : new TreeNode(null, null);
+            ? new(arena) TreeNode(BottomUpTree(ref arena, depth - 1), BottomUpTree(ref arena, depth - 1))
+            : new(arena) TreeNode(null, null);
 }
 
 static class BinaryTrees
@@ -60,13 +61,13 @@ static class BinaryTrees
 
         int stretchCheck;
         {
-            using new Arena();                   // block-scoped: the stretch tree's nodes, freed at the closing brace
-            stretchCheck = TreeNode.BottomUpTree(maxDepth + 1).ItemCheck();
+            var stretch = new Arena();           // the stretch tree's nodes, freed at the closing brace
+            stretchCheck = TreeNode.BottomUpTree(ref stretch, maxDepth + 1).ItemCheck();
         }
         output.WriteLine($"stretch tree of depth {maxDepth + 1}\t check: {stretchCheck}");
 
-        using new Arena();                       // the long-lived tree's nodes, freed when Run returns
-        var longLivedTree = TreeNode.BottomUpTree(maxDepth);
+        var longLived = new Arena();             // the long-lived tree's nodes, freed when Run returns
+        var longLivedTree = TreeNode.BottomUpTree(ref longLived, maxDepth);
 
         // Each worker takes every workers-th tree of every depth, the published C# program's split, and writes one
         // row of checks. Parallel.For returns once every worker has, so the workers borrow 'checks' only for the call.
@@ -85,7 +86,8 @@ static class BinaryTrees
         output.WriteLine($"long lived tree of depth {maxDepth}\t check: {longLivedTree.ItemCheck()}");
     }
 
-    // One worker's trees. After warm-up nothing here allocates on the GC heap: every node comes from the arena.
+    // One worker's trees. After warm-up nothing here allocates on the GC heap: every node comes from the arena, which
+    // the compiler hoists out of the loops and resets at the end of each iteration.
     internal static void Worker(int worker, int workers, int maxDepth, Span<int> checks)
     {
         for (int depth = MinDepth, d = 0; depth <= maxDepth; depth += 2, d++)
@@ -94,8 +96,8 @@ static class BinaryTrees
             int check = 0;
             for (int i = worker; i < iterations; i += workers)
             {
-                using new Arena();               // block-scoped: this tree's nodes, freed at the closing brace
-                check += TreeNode.BottomUpTree(depth).ItemCheck();
+                var arena = new Arena();         // this tree's nodes, freed at the end of the iteration
+                check += TreeNode.BottomUpTree(ref arena, depth).ItemCheck();
             }
 
             checks[d] = check;

@@ -13,12 +13,14 @@ public static class Program
         TakeSample.Run();
         BuilderSample.Run();
         RouterSample.Run();
+        MessageSample.Run();
 
         Console.WriteLine("== C#");
         CSharp.DropSample.Run();
         CSharp.TakeSample.Run();
         CSharp.BuilderSample.Run();
         CSharp.RouterSample.Run();
+        CSharp.MessageSample.Run();
 
         Console.WriteLine("done");
         return 0;

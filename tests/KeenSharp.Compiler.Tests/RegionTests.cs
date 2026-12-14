@@ -6,10 +6,11 @@ using KeenSharp.Compiler.Tests.Infrastructure;
 namespace KeenSharp.Compiler.Tests;
 
 /// <summary>
-/// Arena objects and their regions (design.md; docs/milestone2.md, "Arena regions"): the compiler marks arena classes
-/// <c>[ArenaObject]</c>, ties <c>uses allocator</c> results to the caller's arena (<c>[return: RegionOf]</c>) and infers
-/// <c>[Borrowed]</c>/<c>[StoredIn]</c> on parameters; Patina (PAT032, PAT033) checks the lowered code, and its
-/// diagnostics land on <c>.ks</c> lines.
+/// Arena objects and their regions (design.md; docs/milestone2.md, "Arena regions"): an object's region is the scope of
+/// the arena variable named in <c>new(arena)</c>, or an arena parameter's caller region, cut short by the arena's
+/// <c>Reset()</c>. The compiler marks arena classes <c>[ArenaObject]</c>, ties results from an arena parameter to it
+/// (<c>[return: RegionOf]</c>) and infers <c>[Borrowed]</c>/<c>[StoredIn]</c> on parameters; Patina (PAT032, PAT033,
+/// PAT035) checks the lowered code, and its diagnostics land on <c>.ks</c> lines.
 /// </summary>
 public class RegionTests
 {
@@ -34,10 +35,11 @@ public class RegionTests
 
             public void SetLeft(TreeNode? node) => left = node;
 
-            public static TreeNode BottomUpTree(int depth) uses allocator
+            public static TreeNode BottomUpTree<TArena>(ref TArena arena, int depth)
+                where TArena : struct, IArena
                 => depth > 0
-                    ? new TreeNode(BottomUpTree(depth - 1), BottomUpTree(depth - 1))
-                    : new TreeNode(null, null);
+                    ? new(arena) TreeNode(BottomUpTree(ref arena, depth - 1), BottomUpTree(ref arena, depth - 1))
+                    : new(arena) TreeNode(null, null);
         }
 
         """;
@@ -79,12 +81,12 @@ public class RegionTests
                 {
                     int stretch;
                     {
-                        using new Arena();
-                        stretch = TreeNode.BottomUpTree(depth + 1).ItemCheck();
+                        var arena = new Arena();
+                        stretch = TreeNode.BottomUpTree(ref arena, depth + 1).ItemCheck();
                     }
 
-                    using new Arena();
-                    var longLived = TreeNode.BottomUpTree(depth);
+                    var longLivedArena = new Arena();
+                    var longLived = TreeNode.BottomUpTree(ref longLivedArena, depth);
                     var checks = new int[workers];
                     Parallel.For(0, workers, w => checks[w] = Worker(depth) + longLived.ItemCheck());
                     return stretch + checks[0] + Look(longLived);
@@ -95,8 +97,8 @@ public class RegionTests
                     int check = 0;
                     for (int i = 0; i < 4; i++)
                     {
-                        using new Arena();
-                        check += TreeNode.BottomUpTree(depth).ItemCheck();
+                        var arena = new Arena();
+                        check += TreeNode.BottomUpTree(ref arena, depth).ItemCheck();
                     }
 
                     return check;
@@ -110,7 +112,7 @@ public class RegionTests
         Assert.Contains("[global::Patina.ArenaObject] class TreeNode", built.Text);
         Assert.Contains("public TreeNode([global::Patina.StoredIn] TreeNode? left, [global::Patina.StoredIn] TreeNode? right)", built.Text);
         Assert.Contains("__KeenNew<__TKeenAlloc>(ref __TKeenAlloc __keenAlloc, [global::Patina.StoredIn(\"__keenAlloc\")] TreeNode? left, [global::Patina.StoredIn(\"__keenAlloc\")] TreeNode? right)", built.Text);
-        Assert.Contains("[return: global::Patina.RegionOf(\"__keenAlloc\")] public static TreeNode BottomUpTree<__TKeenAlloc>", built.Text);
+        Assert.Contains("[return: global::Patina.RegionOf(\"arena\")] public static TreeNode BottomUpTree<TArena>(ref TArena arena, int depth)", built.Text);
         Assert.Contains("static int Look([global::Patina.Borrowed] TreeNode node)", built.Text);
         Assert.Contains("public void SetLeft([global::Patina.StoredIn] TreeNode? node)", built.Text);
     }
@@ -123,11 +125,11 @@ public class RegionTests
             {
                 public static int Run()
                 {
-                    using new Arena();                               // outer
-                    var root = new TreeNode(null, null);
+                    var outer = new Arena();                         // outer
+                    var root = new(outer) TreeNode(null, null);
                     {
-                        using new Arena();                           // inner
-                        var child = new TreeNode(root, root);        // fine: inner points to outer
+                        var inner = new Arena();                     // inner
+                        var child = new(inner) TreeNode(root, root); // fine: inner points to outer
                         child.SetLeft(root);
                         root.SetLeft(child);                         // error: outer points to inner
                     }
@@ -139,7 +141,82 @@ public class RegionTests
         var (_, diagnostics) = await CheckAsync(source);
         var diagnostic = Assert.Single(diagnostics);
         Assert.Equal(
-            $"PAT032 Test.ks:{LineOf(source, "error: outer points to inner")}: 'child' belongs to the arena declared on line {LineOf(source, "// inner")} and can't be passed to 'node' of 'TreeNode.SetLeft', which keeps it in an object from the arena declared on line {LineOf(source, "// outer")}, which may outlive it",
+            $"PAT032 Test.ks:{LineOf(source, "error: outer points to inner")}: 'child' belongs to the arena 'inner' declared on line {LineOf(source, "// inner")} and can't be passed to 'node' of 'TreeNode.SetLeft', which keeps it in an object from the arena 'outer' declared on line {LineOf(source, "// outer")}, which may outlive it",
+            diagnostic);
+    }
+
+    /// <summary>A hand-written <c>Reset()</c> ends the region early for what was allocated before it (PAT035).</summary>
+    [Fact]
+    public async Task An_Arena_Object_Used_After_A_Hand_Written_Reset_Is_An_Error()
+    {
+        var source = Prelude + """
+            static class T
+            {
+                public static int Run()
+                {
+                    var arena = new Arena();                         // arena
+                    var tree = TreeNode.BottomUpTree(ref arena, 2);
+                    var before = tree.ItemCheck();
+                    arena.Reset();                                   // reset
+                    return before + tree.ItemCheck();                // stale
+                }
+
+                public static int Fine()
+                {
+                    var arena = new Arena();
+                    var total = 0;
+                    for (var i = 0; i < 3; i++)
+                    {
+                        var tree = TreeNode.BottomUpTree(ref arena, 2);
+                        total += tree.ItemCheck();
+                        arena.Reset();
+                    }
+
+                    var again = TreeNode.BottomUpTree(ref arena, 1);
+                    return total + again.ItemCheck();
+                }
+            }
+            """;
+        var (_, diagnostics) = await CheckAsync(source);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(
+            $"PAT035 Test.ks:{LineOf(source, "// stale")}: 'tree' belongs to the arena 'arena' declared on line {LineOf(source, "// arena")} and is used after 'arena.Reset()' on line {LineOf(source, "// reset")} freed it. Use it before the reset, or allocate it again after",
+            diagnostic);
+    }
+
+    /// <summary>
+    /// An object from an arena parameter lives in the caller's region: a parameter kept in it must outlive the caller's
+    /// arena (<c>[StoredIn(nameof(arena))]</c>), which Patina checks where the method is called.
+    /// </summary>
+    [Fact]
+    public async Task An_Object_From_An_Arena_Parameter_Belongs_To_The_Callers_Arena()
+    {
+        var source = Prelude + """
+            static class T
+            {
+                static TreeNode Graft<TArena>(ref TArena arena, TreeNode child)
+                    where TArena : struct, IArena
+                    => new(arena) TreeNode(child, null);
+
+                public static int Run()
+                {
+                    var outer = new Arena();                         // outer
+                    var root = new(outer) TreeNode(null, null);
+                    {
+                        var inner = new Arena();                     // inner
+                        var child = new(inner) TreeNode(null, null);
+                        var fine = Graft(ref inner, root);           // fine: an inner object points to an outer one
+                        var bad = Graft(ref outer, child);           // error
+                        return fine.ItemCheck() + bad.ItemCheck();
+                    }
+                }
+            }
+            """;
+        var (built, diagnostics) = await CheckAsync(source);
+        Assert.Contains("static TreeNode Graft<TArena>(ref TArena arena, [global::Patina.StoredIn(\"arena\")] TreeNode child)", built.Text);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(
+            $"PAT032 Test.ks:{LineOf(source, "// error")}: 'child' belongs to the arena 'inner' declared on line {LineOf(source, "// inner")} and can't be passed to 'child' of 'T.Graft', which keeps it in an object from the arena 'outer' declared on line {LineOf(source, "// outer")}, which may outlive it",
             diagnostic);
     }
 
@@ -151,8 +228,8 @@ public class RegionTests
             {
                 public static int Run()
                 {
-                    using new Arena();
-                    var tree = TreeNode.BottomUpTree(3);
+                    var arena = new Arena();                               // arena
+                    var tree = TreeNode.BottomUpTree(ref arena, 3);
                     var total = 0;
                     Parallel.For(0, 2, i => total += tree.ItemCheck());   // fine
                     var task = Task.Run(() => tree.ItemCheck());          // task
@@ -161,14 +238,14 @@ public class RegionTests
 
                 public static int Own() => Task.Run(() =>
                 {
-                    using new Arena();                                     // the task's own arena
-                    return TreeNode.BottomUpTree(3).ItemCheck();
+                    var own = new Arena();                                 // the task's own arena
+                    return TreeNode.BottomUpTree(ref own, 3).ItemCheck();
                 }).Result;
             }
             """;
         var (_, diagnostics) = await CheckAsync(source);
         var diagnostic = Assert.Single(diagnostics);
-        Assert.StartsWith($"PAT032 Test.ks:{LineOf(source, "// task")}: 'tree' belongs to the arena declared on line {LineOf(source, "using new Arena();")} and can't be captured by a task that outlives it. Give the task its own arena (Task.Run(() => {{ using new Arena(); ... }})), or copy what it needs to the heap with new(heap)", diagnostic);
+        Assert.StartsWith($"PAT032 Test.ks:{LineOf(source, "// task")}: 'tree' belongs to the arena 'arena' declared on line {LineOf(source, "// arena")} and can't be captured by a task that outlives it. Give the task its own arena, or copy what it needs to the heap", diagnostic);
     }
 
     [Fact]
@@ -186,8 +263,8 @@ public class RegionTests
                 public static int Run()
                 {
                     Keep(new TreeNode(null, null));                  // fine: a heap object
-                    using new Arena();
-                    var tree = TreeNode.BottomUpTree(2);
+                    var arena = new Arena();                         // arena
+                    var tree = TreeNode.BottomUpTree(ref arena, 2);
                     Keep(tree);                                      // error
                     return Look(tree);
                 }
@@ -195,7 +272,7 @@ public class RegionTests
             """;
         var (built, diagnostics) = await CheckAsync(source);
         var diagnostic = Assert.Single(diagnostics);
-        Assert.StartsWith($"PAT032 Test.ks:{LineOf(source, "// error")}: 'tree' belongs to the arena declared on line {LineOf(source, "using new Arena();")} and can't be passed to 'node' of 'T.Keep', which may keep it. Copy it to the heap with new(heap)", diagnostic);
+        Assert.StartsWith($"PAT032 Test.ks:{LineOf(source, "// error")}: 'tree' belongs to the arena 'arena' declared on line {LineOf(source, "// arena")} and can't be passed to 'node' of 'T.Keep', which may keep it. Copy it to the heap, or mark 'node' [Borrowed]", diagnostic);
         Assert.Contains("static void Keep(TreeNode node)", built.Text);
         Assert.Contains("static int Look([global::Patina.Borrowed] TreeNode node)", built.Text);
     }
@@ -215,14 +292,14 @@ public class RegionTests
 
                 static TreeNode Leak()
                 {
-                    using new Arena();
-                    return TreeNode.BottomUpTree(2);                 // returned
+                    var arena = new Arena();
+                    return TreeNode.BottomUpTree(ref arena, 2);      // returned
                 }
 
                 public static int Run(Holder holder)
                 {
-                    using new Arena();
-                    var tree = TreeNode.BottomUpTree(2);
+                    var arena = new Arena();
+                    var tree = TreeNode.BottomUpTree(ref arena, 2);
                     s_last = tree;                                   // static
                     holder.Node = tree;                              // heap object
                     return tree.ItemCheck();
@@ -231,9 +308,9 @@ public class RegionTests
             """;
         var (_, diagnostics) = await CheckAsync(source);
         Assert.Equal(3, diagnostics.Length);
-        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// returned")}: This TreeNode belongs to the arena declared on line {LineOf(source, "// returned") - 1} and can't be returned from 'Leak', which outlives it", StringComparison.Ordinal));
-        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// static")}: 'tree' belongs to the arena declared on line", StringComparison.Ordinal) && d.EndsWith("can't be stored in static 's_last', which outlives it", StringComparison.Ordinal));
-        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// heap object")}: 'tree' belongs to the arena declared on line", StringComparison.Ordinal) && d.EndsWith("can't be stored in 'holder.Node', which may outlive it", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// returned")}: This TreeNode belongs to the arena 'arena' declared on line {LineOf(source, "// returned") - 1} and can't be returned from 'Leak', which outlives it", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// static")}: 'tree' belongs to the arena 'arena' declared on line", StringComparison.Ordinal) && d.EndsWith("can't be stored in static 's_last', which outlives it", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, d => d.StartsWith($"PAT032 Test.ks:{LineOf(source, "// heap object")}: 'tree' belongs to the arena 'arena' declared on line", StringComparison.Ordinal) && d.EndsWith("can't be stored in 'holder.Node', which may outlive it", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -242,10 +319,10 @@ public class RegionTests
         var source = Prelude + """
             class Cache
             {
-                using new Arena();
+                Arena arena = new();
                 TreeNode? last;
 
-                public int Add() { last = new TreeNode(null, last); return last.ItemCheck(); }   // fine
+                public int Add() { last = new(arena) TreeNode(null, last); return last.ItemCheck(); }   // fine
 
                 public TreeNode Last() => last!;                                                   // returned
             }
@@ -270,8 +347,8 @@ public class RegionTests
 
                 static async Task<int> Own()
                 {
-                    using new Arena();
-                    var tree = TreeNode.BottomUpTree(2);
+                    var arena = new Arena();
+                    var tree = TreeNode.BottomUpTree(ref arena, 2);
                     await Task.Yield();
                     return tree.ItemCheck();                             // fine: the method's own arena
                 }
@@ -284,7 +361,7 @@ public class RegionTests
     }
 
     [Fact]
-    public async Task New_Heap_Copies_Out_Of_The_Arena()
+    public async Task Plain_New_Copies_Out_Of_The_Arena()
     {
         var source = Prelude + """
             static class T
@@ -294,12 +371,12 @@ public class RegionTests
 
                 public static int Run()
                 {
-                    using new Pool<int>(capacity: 4, slotLength: 8);
-                    using new Arena();
-                    var tree = TreeNode.BottomUpTree(2);
-                    s_last = new(heap) TreeNode(null, null);             // fine: a GC object
-                    var counts = new(heap) int[3];                       // a GC array, not the pool's
-                    counts[0] = tree.ItemCheck();
+                    var pool = new Pool<int>(capacity: 4, slotLength: 8);
+                    var arena = new Arena();
+                    var tree = TreeNode.BottomUpTree(ref arena, 2);
+                    s_last = new TreeNode(null, null);                   // fine: a GC object
+                    var counts = new int[3];                             // a GC array, not the pool's
+                    counts[0] = tree.ItemCheck() + pool.InUse;
                     return s_last.ItemCheck() + counts[0];
                 }
             }
@@ -333,11 +410,11 @@ public class RegionTests
             {
                 public static int Run()
                 {
-                    using new NativeArena();                         // outer
-                    var root = new Node(null);
+                    var outer = new NativeArena();                   // outer
+                    var root = new(outer) Node(null);
                     {
-                        using new NativeArena();                     // inner
-                        var child = new Node(root);                  // fine
+                        var inner = new NativeArena();               // inner
+                        var child = new(inner) Node(root);           // fine
                         root.Link(child);                            // error
                     }
 
@@ -348,7 +425,7 @@ public class RegionTests
         var (built, diagnostics) = await CheckAsync(source);
         var diagnostic = Assert.Single(diagnostics);
         Assert.Equal(
-            $"PAT032 Test.ks:{LineOf(source, "// error")}: 'child' belongs to the arena declared on line {LineOf(source, "// inner")} and can't be passed to 'node' of 'Node.Link', which keeps it in an object from the arena declared on line {LineOf(source, "// outer")}, which may outlive it",
+            $"PAT032 Test.ks:{LineOf(source, "// error")}: 'child' belongs to the arena 'inner' declared on line {LineOf(source, "// inner")} and can't be passed to 'node' of 'Node.Link', which keeps it in an object from the arena 'outer' declared on line {LineOf(source, "// outer")}, which may outlive it",
             diagnostic);
         Assert.Contains("[global::Patina.ArenaObject] unsafe struct Node", built.Text);
     }
@@ -394,12 +471,12 @@ public class RegionTests
 
                 public static int Run()
                 {
-                    using new Arena();
-                    var a = TreeNode.BottomUpTree(2);
+                    var arena = new Arena();
+                    var a = TreeNode.BottomUpTree(ref arena, 2);
                     var b = a;                                       // a copy: both share the object
                     var c = move a;                                  // allowed, not required
                     var total = Look(move b) + Look(c);
-                    var parent = new TreeNode(c, c);                 // the same child twice: no double drop
+                    var parent = new(arena) TreeNode(c, c);          // the same child twice: no double drop
                     return total + a.ItemCheck() + b.ItemCheck() + parent.ItemCheck();   // no use-after-move
                 }
             }

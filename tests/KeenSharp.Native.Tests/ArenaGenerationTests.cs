@@ -1,6 +1,6 @@
 namespace KeenSharp.Native.Tests;
 
-/// <summary>Native classes' debug check: a header word before each struct holds its arena's generation.</summary>
+/// <summary>Native classes' debug check: a word after each struct holds its arena's generation.</summary>
 public unsafe class ArenaGenerationTests
 {
     private struct Node
@@ -10,12 +10,12 @@ public unsafe class ArenaGenerationTests
     }
 
     [Fact]
-    public void The_Header_Holds_The_Arena_Generation_Until_A_Reset()
+    public void The_Generation_Word_Holds_The_Arena_Generation_Until_A_Reset()
     {
         var arena = new NativeArena();
         try
         {
-            var node = Allocator.NewWithGeneration<Node, NativeArena>(ref arena);
+            var node = Allocator.NewObjectWithGeneration<Node, NativeArena>(ref arena);
             Assert.Equal(0, (nint)node % sizeof(long));
             Assert.Equal(0L, node->Value);
             Assert.Equal(arena.Generation, Allocator.GenerationOf(node));
@@ -23,8 +23,8 @@ public unsafe class ArenaGenerationTests
 
             node->Value = 42;
             node->Count = 7;
-            var second = Allocator.NewWithGeneration<Node, NativeArena>(ref arena);
-            Assert.Equal(42L, node->Value);   // the header doesn't overlap the previous struct
+            var second = Allocator.NewObjectWithGeneration<Node, NativeArena>(ref arena);
+            Assert.Equal(42L, node->Value);   // the generation word doesn't overlap the next struct
             Assert.Equal(7, node->Count);
             Assert.True(Allocator.GenerationOf(second).IsCurrent);
 
@@ -40,19 +40,35 @@ public unsafe class ArenaGenerationTests
     }
 
     [Fact]
-    public void Another_Allocator_Writes_The_Default_Generation()
+    public void Generic_Callers_Allocate_Native_Structs_Through_IArena()
     {
-        var heap = new NativeHeap();
-        var node = Allocator.NewWithGeneration<Node, NativeHeap>(ref heap);
+        static Node* Make<TArena>(ref TArena arena, long value)
+            where TArena : struct, IArena
+        {
+            var node = Allocator.NewObject<Node, TArena>(ref arena);
+            node->Value = value;
+            return node;
+        }
+
+        var arena = new NativeArena();
         try
         {
-            Assert.Equal(default, Allocator.GenerationOf(node));
-            Assert.True(Allocator.GenerationOf(node).IsCurrent);
+            var a = Make(ref arena, 1);
+            var b = Make(ref arena, 2);
+            Assert.Equal(1L, a->Value);
+            Assert.Equal(2L, b->Value);
+            Assert.Equal(0, (nint)a % sizeof(long));
+            Assert.Throws<System.NotSupportedException>(() => arena.NewObject<ManagedLeaf>());
         }
         finally
         {
-            heap.Free((ArenaGeneration*)node - 1);
+            arena.Dispose();
         }
+    }
+
+    private sealed class ManagedLeaf : IArenaObject<ManagedLeaf>
+    {
+        public static ManagedLeaf CreateForArena() => new();
     }
 
     [Fact]

@@ -1,6 +1,7 @@
-// The Router/Frame example from design.md, with its class-scoped 'using new' allocator: every frame's buffer comes
-// from the router's pool and goes back to it when the frame drops, wherever the frame went. Nothing here has a
-// hand-written Dispose, a try/finally, a double-return guard or a 'frame = default'.
+// The Router/Frame example from design.md. The router's pool is a field, and each frame's buffer names it:
+// 'new(_pool) byte[FrameSize]'. The buffer goes back to the pool when the frame drops, wherever the frame went, and the
+// pool drops with the router, after the frames the router still holds. Nothing here has a hand-written Dispose, a
+// try/finally, a double-return guard or a 'frame = default'.
 //
 // Two differences from design.md, both because of what milestone 2 covers:
 //   - A frame's buffer is a 'byte[]' (an owned array from the pool) instead of a pooled 'Buffer' class, and Frame is a
@@ -55,8 +56,8 @@ public class Router
 {
     public const int FrameSize = 16;
 
-    using new Pool<byte>(capacity: 8, slotLength: FrameSize);   // class-scoped, unnamed: serves 'new byte[n]' here
-    private FrameQueue _urgent = new(capacity: 8);              // owns frames moved into it
+    private Pool<byte> _pool = new(capacity: 8, slotLength: FrameSize);   // owned: drops with the router, after its frames
+    private FrameQueue _urgent = new(capacity: 8);                        // owns frames moved into it
     private int _logged;
 
     public Router()
@@ -72,7 +73,7 @@ public class Router
     {
         while (true)
         {
-            var frame = new Frame(new byte[FrameSize]);     // the bytes come from Router's pool
+            var frame = new Frame(new(_pool) byte[FrameSize]);   // the bytes come from the router's pool
             if (source.Read(frame.Data) == 0)
             {
                 break;                                      // frame dropped here: its buffer goes back

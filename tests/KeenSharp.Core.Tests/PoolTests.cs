@@ -277,6 +277,87 @@ public class PoolTests
         }
     }
 
+    [Fact]
+    public void Rent_And_Return_By_Token_Take_And_Give_Back_A_Zeroed_Buffer()
+    {
+        using var pool = new Pool<int>(capacity: 2, slotLength: 8);
+        var span = pool.Rent(5, out var token);
+        Assert.Equal(5, span.Length);
+        Assert.All(span.ToArray(), x => Assert.Equal(0, x));
+        span.Fill(9);
+        Assert.Equal(1, pool.InUse);
+        pool.Return(token);
+        Assert.Equal(0, pool.InUse);
+
+        var again = pool.Rent(8, out var second);
+        Assert.All(again.ToArray(), x => Assert.Equal(0, x));
+        pool.Return(second);
+        pool.Return(default);                                    // the default token returns nothing
+        Assert.Equal(0, pool.InUse);
+    }
+
+    [Fact]
+    public void Returning_A_Token_Twice_Throws_And_Bad_Lengths_Are_Refused()
+    {
+        using var pool = new Pool<int>(capacity: 1, slotLength: 4);
+        pool.Rent(4, out var token);
+        Assert.Throws<InvalidOperationException>(() => pool.Rent(1, out _));
+        pool.Return(token);
+        Assert.Throws<InvalidOperationException>(() => pool.Return(token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pool.Rent(5, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pool.Rent(-1, out _));
+    }
+
+    [Fact]
+    public void Generic_Callers_Rent_Through_IBufferPool()
+    {
+        static int Fill<TPool>(ref TPool pool, int length)
+            where TPool : struct, IBufferPool<byte>
+        {
+            var span = pool.Rent(length, out var token);
+            try
+            {
+                span.Fill(2);
+                return span.Length + pool.InUse;
+            }
+            finally
+            {
+                pool.Return(token);
+            }
+        }
+
+        var pool = new Pool<byte>(capacity: 1, slotLength: 16);
+        try
+        {
+            Assert.Equal(11, Fill(ref pool, 10));
+            Assert.Equal(0, pool.InUse);
+        }
+        finally
+        {
+            pool.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Rent_And_Return_Make_No_GC_Allocations_After_Warm_Up()
+    {
+        using var pool = new Pool<byte>(capacity: 4, slotLength: 64);
+        var warm = pool.Rent(64, out var warmToken);
+        warm.Clear();
+        pool.Return(warmToken);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            var span = pool.Rent(32, out var token);
+            span[0] = 1;
+            pool.Return(token);
+        }
+
+        Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
+        Assert.Equal(0, pool.InUse);
+    }
+
     private static Lease<int> NewFrom(Pool<int> pool) => pool.New();
 
     private struct Point

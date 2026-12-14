@@ -55,27 +55,29 @@ These don't block milestone 2; most become easier or unnecessary once the compil
   allocator rules) carries straight into milestone 2.
 - **Allocation checking** is not a pipeline step (decision 7). The former verifier is the optional
   `KeenSharp.Analyzers.Allocations`.
-- **Keywords:** `move` and `take`. `my`, `scope:label` and `gc { }` are dropped. Ownership is inferred from types.
+- **Keywords:** `move` and `take`, plus `new(x)` to allocate from an allocator. `my`, `scope:label`, `gc { }`, `using new`
+  routing and `uses allocator` are dropped. Ownership is inferred from types.
 
 ## Sample: binary-trees (Dec 2026)
 
 [benchmarks/BinaryTrees](../benchmarks/BinaryTrees/README.md) is the Benchmarks Game's binary-trees in four forms. The
 first is the target Keen# program, `binarytrees.ks`, which the compiler builds since milestone 2's phase 3, with each
 backing (`BinaryTrees.Keen`, `BinaryTrees.KeenNative`). The others are the published fastest
-C# program (the GC baseline), and the `.ks` file lowered by hand for the managed backing (`using new Arena()`,
-project `BinaryTrees.PooledGC`) and the native one (`using new NativeArena()`, project `BinaryTrees.NoGC`). Both make
+C# program (the GC baseline), and the `.ks` file lowered by hand for the managed backing (`new Arena()`,
+project `BinaryTrees.PooledGC`) and the native one (`new NativeArena()`, project `BinaryTrees.NoGC`). Both make
 no GC allocations after warm-up. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and
 tabulates time, CPU, peak working set and GC counts. KeenSharp.Core gained `ObjectArena<T>`, a typed arena of reusable
-objects, which is the managed lowering target for owned classes from an arena.
+objects; since the explicit allocators (decision 9) it is internal, the per-class building block inside `Arena`.
 
 Follow-ups:
 
 1. **Compiler features for `binarytrees.ks`**: milestone 2, phase 3 (the README lists them in detail). They
    include owned classes allocated from a scope allocator, constructors run on allocator memory, owned
    self-referential fields, drop elision for arena values, arena hoisting out of loops, and the native
-   class-to-struct lowering. They also need an answer to design.md's open question on a callee using its caller's
-   allocator (`uses allocator`).
-2. **Recognize `ObjectArena<T>` as a pool.** Done: it is in `recognized-pools.txt`.
+   class-to-struct lowering. They also needed an answer to design.md's open question on a callee using its caller's
+   allocator: first `uses allocator`, then an explicit generic arena parameter (decision 9).
+2. **Recognize `ObjectArena<T>` as a pool.** Done: it was in `recognized-pools.txt`; `InstancePool<T>` replaced it when
+   `ObjectArena<T>` became internal.
 3. **Record the n = 21 measurements.** Done (Dec 14, 2026): hyperfine results in the benchmark's README, against
    like-for-like Rust programs.
 
@@ -109,7 +111,7 @@ Follow-ups:
    never allocates, and nothing outside can return into it. Double returns are caught by a per-slot return count
    carried in the lease (always on, allocation-free).
 7. **Allocation verification leaves the language** (Dec 14, 2026). The language is C# plus `move`, `take` and
-   `using new` / `new(x)`. There are no levels (`[assembly: PooledGC]`, `[assembly: NoGC]`), no `[AllowGC]` and no
+   `using new` / `new(x)` (`using new` was removed later; decision 9). There are no levels (`[assembly: PooledGC]`, `[assembly: NoGC]`), no `[AllowGC]` and no
    `gc { }`: GC allocations are allowed anywhere, as in C#. Managed or native is chosen only where memory is allocated
    (`using new Arena()` or `using new NativeArena()`), which is where the speed comes from. The IL verifier becomes the
    optional `KeenSharp.Analyzers.Allocations`, which warns about GC allocations in members and types marked
@@ -118,9 +120,20 @@ Follow-ups:
 8. **Source extension** (Dec 15, 2026): the source extension is `.ks` (was `.keen`); the `KS` prefix matches the
    allocation rules. Note: `.ks` is also used by Red Hat Kickstart files and some Java keystores, so editors may
    mislabel it until a Keen# grammar exists.
+9. **Explicit allocators** (Dec 14, 2026; supersedes the scope routing in decision 7). Every allocation says
+   where its memory comes from: `new T()` is the GC heap, as in C#, and `new(x) T()` / `new(x) T[n]` take memory
+   from the allocator `x`; the only implicit thing is drops. Allocators are ordinary owned locals and fields, and pass
+   to other methods as generic struct parameters (`ref TArena a` where `TArena : struct, IArena`). Removed: `using new`
+   at block and class scope, the resolution order, named vs unnamed allocators, `uses allocator`, `new(heap)`, and
+   KEEN005/KEEN009 (retired); leftovers are KEEN011/KEEN012 with the fix in the message. Users pick between two
+   concepts, an arena (freed all at once, objects shared inside it) and a pool (each object or buffer owned and freed
+   on its own): `Arena`, `NativeArena`, `Pool<T>`, `NativePool<T>`, `InstancePool<T>` (with a thread-safe `.Shared`),
+   `Lease<T>.Rent(n)`. There is no shared arena. The interfaces are `IArena`, `IBufferPool<T>` and `IInstancePool<T>`;
+   `ObjectArena<T>` is internal to `Arena`. Patina 1.4.1 added PAT035 (an arena object used after `Reset()`). See
+   milestone2.md, "Explicit allocators".
 
 ## Housekeeping
 
 - Commit the `milestone1-spike` branch and open a PR; CI runs on it for the first time.
-- design.md, Naming: the taglines still include "Scope decides.". (The earlier notes about Patina.Runtime as the
+- design.md, Naming: the "Scope decides." tagline went with scope routing (decision 9). (The earlier notes about Patina.Runtime as the
   allocators' home, the duplicated sentence about the zero-GC marker and the `` `m``ove `` typo were fixed by the Dec 13 design update.)

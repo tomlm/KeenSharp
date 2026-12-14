@@ -1,7 +1,7 @@
 // Pattern #6 in idiomatic C#: a fluent builder whose steps return 'this', and a Build that hands the rented body to the
 // request. Nothing marks Build as the end of the builder: calling Build twice, or a step after Build, compiles and gives
 // two requests the same pooled array. The request must be disposed to return the body. Compare Keen/Builder.ks, where
-// [ConsumesThis] makes reuse after Build an error and the request's body is dropped for you.
+// [Consuming] makes reuse after Build an error and the request's body is dropped for you.
 using System;
 using System.Buffers;
 

@@ -3,8 +3,8 @@ using System;
 namespace KeenSharp.Core.Tests;
 
 /// <summary>
-/// <see cref="Arena.NewObject{T}"/>: the managed arena serving classes, the lowering target of <c>new C(...)</c> for an
-/// owned <c>.ks</c> class with <c>using new Arena()</c> in scope.
+/// <see cref="Arena.NewObject{T}"/>: the managed arena serving classes, the lowering target of <c>new(arena) C(...)</c>
+/// for an owned <c>.ks</c> class. Each class has its own internal object arena inside the one <see cref="Arena"/>.
 /// </summary>
 public class ArenaObjectTests
 {
@@ -121,19 +121,119 @@ public class ArenaObjectTests
     }
 
     [Fact]
-    public void Generic_Callers_Allocate_Through_IObjectAllocator()
+    public void Generic_Callers_Allocate_Through_IArena()
     {
-        static Leaf Make<TAlloc>(ref TAlloc alloc, int value)
-            where TAlloc : struct, IObjectAllocator
+        static Leaf Make<TArena>(ref TArena arena, int value)
+            where TArena : struct, IArena
         {
-            var leaf = alloc.NewObject<Leaf>();
+            var leaf = arena.NewObject<Leaf>();
             leaf.Value = value;
+            arena.New<int>() = value;
             return leaf;
         }
 
-        using var arena = new Arena();
-        var arenaCopy = arena;
-        Assert.Equal(5, Make(ref arenaCopy, 5).Value);
+        var arena = new Arena();
+        try
+        {
+            Assert.Equal(5, Make(ref arena, 5).Value);
+            Assert.Equal(8, arena.Allocated);
+        }
+        finally
+        {
+            arena.Dispose();
+        }
+    }
+
+    // A mixed object graph, as a JSON document is: three node classes and unmanaged values in one arena, all freed by one
+    // Reset and all reused after it.
+    private sealed class JsonObject : IArenaObject<JsonObject>
+    {
+        public JsonMember? First;
+
+        public static JsonObject CreateForArena() => new();
+    }
+
+    private sealed class JsonMember : IArenaObject<JsonMember>
+    {
+        public string Name = "";
+        public JsonNumber? Value;
+        public JsonMember? Next;
+
+        public static JsonMember CreateForArena() => new();
+    }
+
+    private sealed class JsonNumber : IArenaObject<JsonNumber>
+    {
+        public double Value;
+
+        public static JsonNumber CreateForArena() => new();
+    }
+
+    [Fact]
+    public void One_Arena_Serves_Several_Classes_And_Values_And_One_Reset_Frees_Them_All()
+    {
+        static JsonObject Build(ref Arena arena, int members)
+        {
+            var obj = arena.NewObject<JsonObject>();
+            obj.First = null;
+            for (var i = members - 1; i >= 0; i--)
+            {
+                var number = arena.NewObject<JsonNumber>();
+                number.Value = i;
+                var member = arena.NewObject<JsonMember>();
+                member.Name = "m";
+                member.Value = number;
+                member.Next = obj.First;
+                obj.First = member;
+            }
+
+            var digits = arena.NewArray<byte>(members);
+            digits.Fill(1);
+            return obj;
+        }
+
+        static double Sum(JsonObject obj)
+        {
+            var sum = 0.0;
+            for (var member = obj.First; member is not null; member = member.Next)
+            {
+                sum += member.Value!.Value;
+            }
+
+            return sum;
+        }
+
+        var arena = new Arena();
+        try
+        {
+            var first = Build(ref arena, 10);
+            Assert.Equal(45, Sum(first));
+            var firstMember = first.First;
+            Assert.True(arena.Allocated > 0);
+
+            arena.Reset();
+            Assert.Equal(0, arena.Allocated);
+            var second = Build(ref arena, 10);
+            Assert.Same(first, second);                 // every class's objects come back after one Reset
+            Assert.Same(firstMember, second.First);
+            Assert.Equal(45, Sum(second));
+            arena.Reset();
+
+            var total = 0.0;
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 10; i++)
+            {
+                total += Sum(Build(ref arena, 10));
+                arena.Reset();
+            }
+
+            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            Assert.Equal(450, total);
+        }
+        finally
+        {
+            arena.Dispose();
+        }
     }
 
     [Fact]

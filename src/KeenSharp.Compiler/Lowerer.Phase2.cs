@@ -13,18 +13,22 @@ namespace KeenSharp.Compiler;
 /// <list type="bullet">
 ///   <item>Rule 6: a <c>T[]</c> declared in <c>.ks</c> code is an owned array, <c>global::KeenSharp.OwnedArray&lt;T&gt;</c>,
 ///   or <c>OwnerArray&lt;T&gt;</c> when <c>T</c> is owned.</item>
-///   <item>Rule 7: allocator declarations (<c>using new Pool&lt;T&gt;(...)</c>, <c>using Pool&lt;T&gt; name = ...</c>) become
-///   owned fields or locals, dropped after everything else in their scope.</item>
-///   <item>Rule 8: <c>new T[n]</c> where an owned array is expected lowers to <c>new OwnedArray&lt;T&gt;(alloc.New(n))</c>
-///   for the nearest allocator serving <c>T[]</c> (<c>new(x) T[n]</c> names it), or to <c>OwnedArray&lt;T&gt;.New(n)</c>
-///   (a GC array, as in C#) when none does.</item>
-///   <item>Rule 10: a <c>[ConsumesThis]</c> method drops its receiver when it returns, unless the body moved it; a call
+///   <item>Rule 7: allocators are ordinary owned locals and fields (an allocator field drops after the other owned
+///   fields, which may have come from it).</item>
+///   <item>Rule 8: <c>new T[n]</c> where an owned array is expected lowers to <c>OwnedArray&lt;T&gt;.New(n)</c> (a GC
+///   array, as in C#), and <c>new(pool) T[n]</c> to <c>new OwnedArray&lt;T&gt;(pool.New(n))</c>. <c>Span&lt;T&gt; s =
+///   new(x) T[n];</c> takes a span from a pool (<c>x.Rent</c>, returned at the end of the block) or an arena
+///   (<c>x.NewArray&lt;T&gt;</c>, freed with it).</item>
+///   <item>Rule 10: a <c>[Consuming]</c> method drops its receiver when it returns, unless the body moved it; a call
 ///   on an owned local or parameter moves the receiver with <c>Own.Move(ref x)</c>. A method that returns <c>this</c> on
-///   every path gets <c>[ReturnsThis]</c>.</item>
+///   every path gets <c>[return: This]</c>.</item>
 /// </list>
 /// </summary>
 internal sealed partial class Lowerer
 {
+    /// <summary>The spans from pools declared so far in this file: each gets its own token, <c>__keenBuf0</c>, ...</summary>
+    private int _poolSpans;
+
     // ---------------------------------------------------------------------------------------------------------------
     // Rule 6: owned array types
     // ---------------------------------------------------------------------------------------------------------------
@@ -116,7 +120,7 @@ internal sealed partial class Lowerer
 
     public override SyntaxNode? VisitArrayCreationExpression(ArrayCreationExpressionSyntax node)
         => IsLowerableCreation(node) && IsOwnedArrayContext(node)
-            ? LowerArrayCreation(node, null, null)
+            ? LowerArrayCreation(node, null)
             : base.VisitArrayCreationExpression(node);
 
     /// <summary><c>new T[n]</c> (or <c>new T[n][]</c>): one size, rank 1, no initializer.</summary>
@@ -162,37 +166,128 @@ internal sealed partial class Lowerer
         }
     }
 
-    /// <summary><c>new(x) T[n]</c>: the array from the allocator <c>x</c>.</summary>
+    /// <summary>
+    /// <c>new(x) T[n]</c> as an expression: an owned array from the pool <c>x</c> where an owned array is expected, or a
+    /// span from the arena <c>x</c>. A span from a pool needs an owner, so it is only a declaration's initializer
+    /// (<see cref="LowerPoolSpanDeclaration"/>).
+    /// </summary>
     private SyntaxNode LowerNewIn(InvocationExpressionSyntax node)
     {
-        var allocatorOriginal = node.ArgumentList.Arguments[0].Expression;
+        var allocatorOriginal = Allocators.AllocatorOf(node);
         if (node.ArgumentList.Arguments[1].Expression is not ArrayCreationExpressionSyntax creation || !IsLowerableCreation(creation))
         {
             Report(KeenDiagnostics.KEEN001_Syntax, node, "'new(allocator)' needs an array with a size: 'new(pool) T[n]'.");
             return base.VisitInvocationExpression(node)!;
         }
 
-        if (Allocators.IsHeap(_model.GetTypeInfo(allocatorOriginal).Type))
+        var allocatorType = _model.GetTypeInfo(allocatorOriginal).Type;
+        var element = (_model.GetTypeInfo(creation).Type as IArrayTypeSymbol)?.ElementType;
+        var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
+        switch (Allocators.KindOf(allocatorType))
         {
-            // new(heap) T[n]: a GC array, whatever pool is in scope.
-            return LowerArrayCreation(creation, null, null, node, heap: true);
+            case AllocatorKind.Arena when creation.Type.RankSpecifiers.Count == 1 && element is { IsUnmanagedType: true } && !IsOwnedArrayContext(node):
+                // A span from the arena, freed with it: x.NewArray<T>(n).
+                var size = ((ExpressionSyntax)Visit(creation.Type.RankSpecifiers[0].Sizes[0])!).WithoutTrivia();
+                var template = ParseExpression("__P.NewArray<__T>(__N)");
+                var call = template.ReplaceNodes(
+                    template.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.ValueText is "__P" or "__N"),
+                    (original, _) => original.Identifier.ValueText == "__P" ? allocator : size);
+                call = call.ReplaceNode(call.DescendantNodes().OfType<IdentifierNameSyntax>().First(i => i.Identifier.ValueText == "__T"), Visit(creation.Type.ElementType)!.WithoutTrivia());
+                return MapLike(call, node).WithTriviaFrom(node);
+
+            case AllocatorKind.Arena:
+                Report(KeenDiagnostics.KEEN001_Syntax, node,
+                    $"An arena hands out spans of unmanaged values, freed with it: write 'Span<{element?.ToDisplayString() ?? "T"}> s = new({allocatorOriginal}) {element?.ToDisplayString() ?? "T"}[n];'.");
+                break;
+
+            case AllocatorKind.BufferPool when allocatorType is INamedTypeSymbol { Name: "Pool", Arity: 1 } && IsOwnedArrayContext(node):
+                if (element is not null && !Serves(allocatorType, element))
+                {
+                    Report(KeenDiagnostics.KEEN001_Syntax, node,
+                        $"'{allocatorOriginal}' doesn't serve '{element.ToDisplayString()}[]': a Pool<{element.ToDisplayString()}> does.");
+                    break;
+                }
+
+                return LowerArrayCreation(creation, allocator, node);
+
+            case AllocatorKind.BufferPool:
+                Report(KeenDiagnostics.KEEN001_Syntax, node,
+                    $"A buffer from a pool needs an owner: declare it, 'Span<{element?.ToDisplayString() ?? "T"}> buf = new({allocatorOriginal}) {element?.ToDisplayString() ?? "T"}[n];' (returned to the pool at the end of the block){(allocatorType is INamedTypeSymbol { Name: "Pool", Arity: 1 } ? $" or '{element?.ToDisplayString() ?? "T"}[] buf = ...' (an owned array)" : string.Empty)}.");
+                break;
+
+            default:
+                Report(KeenDiagnostics.KEEN001_Syntax, node,
+                    $"'{allocatorOriginal}' isn't an allocator: 'new(x) T[n]' takes a pool (Pool<T>, NativePool<T>) or an arena (Arena, NativeArena).");
+                break;
         }
 
-        var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
-        return LowerArrayCreation(creation, allocator, allocatorOriginal, node);
+        return LowerArrayCreation(creation, null, node);
     }
 
     /// <summary>
-    /// <c>new T[n]</c> as an owned array: <c>new OwnedArray&lt;T&gt;(alloc.New(n))</c> with an allocator (explicit, or the
-    /// nearest one serving <c>T[]</c>), <c>OwnedArray&lt;T&gt;.New(n)</c> (a GC array) without one. <paramref name="mapNode"/> is the
-    /// node the result replaces (the creation, or the <c>new(x)</c> marker call).
+    /// <c>Span&lt;T&gt; buf = new(pool) T[n];</c> with the rest of the block: <c>scoped Span&lt;T&gt; buf = pool.Rent(n, out
+    /// var __keenBuf0); try { rest } finally { pool.Return(__keenBuf0); }</c>. The token is the hidden owner, and the
+    /// compiler returns the buffer at the end of the block, on every path out of it. <c>scoped</c> keeps the span from
+    /// being returned. Null when the declaration isn't one.
     /// </summary>
-    private ExpressionSyntax LowerArrayCreation(
-        ArrayCreationExpressionSyntax node, ExpressionSyntax? explicitAllocator, ExpressionSyntax? explicitOriginal, ExpressionSyntax? mapNode = null, bool heap = false)
+    private List<StatementSyntax>? LowerPoolSpanDeclaration(LocalDeclarationStatementSyntax declaration, System.Func<List<StatementSyntax>> rest, DropSite site)
+    {
+        if (declaration.Declaration.Variables is not [{ Initializer.Value: InvocationExpressionSyntax marker } variable]
+            || OwnershipFacts.MarkerName(marker) != "NewIn"
+            || _model.GetDeclaredSymbol(variable) is not ILocalSymbol local
+            || local.Type is not INamedTypeSymbol { Name: "Span" or "ReadOnlySpan", Arity: 1, ContainingNamespace.Name: "System" }
+            || Allocators.KindOf(_model.GetTypeInfo(Allocators.AllocatorOf(marker)).Type) != AllocatorKind.BufferPool
+            || marker.ArgumentList.Arguments[1].Expression is not ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } creation
+            || !IsLowerableCreation(creation))
+        {
+            return null;
+        }
+
+        var allocatorOriginal = Allocators.AllocatorOf(marker);
+        var allocatorType = _model.GetTypeInfo(allocatorOriginal).Type;
+        var element = (_model.GetTypeInfo(creation).Type as IArrayTypeSymbol)?.ElementType;
+        if (element is not null && !Serves(allocatorType, element))
+        {
+            Report(KeenDiagnostics.KEEN001_Syntax, marker,
+                $"'{allocatorOriginal}' doesn't serve '{element.ToDisplayString()}[]': its buffers hold '{Allocators.ServedElementType(allocatorType)?.ToDisplayString()}'.");
+            return null;
+        }
+
+        if (OwnershipFacts.Strip(allocatorOriginal) is not (IdentifierNameSyntax or MemberAccessExpressionSyntax or ThisExpressionSyntax))
+        {
+            Report(KeenDiagnostics.KEEN001_Syntax, marker,
+                $"'new(x) T[n]' into a span needs the pool as a variable, a field or a property: the buffer goes back to it at the end of the block. Declare it first: 'var pool = {allocatorOriginal};'.");
+            return null;
+        }
+
+        var token = "__keenBuf" + _poolSpans++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
+        var size = ((ExpressionSyntax)Visit(creation.Type.RankSpecifiers[0].Sizes[0])!).WithoutTrivia();
+        var indent = IndentOf(declaration.GetFirstToken());
+        var type = ((TypeSyntax)Visit(declaration.Declaration.Type)!).WithoutTrivia();
+        var text = indent + "scoped __TYPE " + Escape(variable.Identifier.ValueText) + " = __P.Rent(__N, out var " + token + ");" + _newLine;
+        var lowered = (LocalDeclarationStatementSyntax)ParseStatement(text);
+        lowered = lowered.ReplaceNodes(
+            lowered.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.ValueText is "__TYPE" or "__P" or "__N"),
+            (original, _) => original.Identifier.ValueText switch
+            {
+                "__TYPE" => type.WithTrailingTrivia(Space),
+                "__P" => allocator,
+                _ => size,
+            });
+        lowered = MapLike(lowered, declaration).WithLeadingTrivia(declaration.GetLeadingTrivia());
+        return [lowered, TryFinally(rest(), [allocator + ".Return(" + token + ");"], site)];
+    }
+
+    /// <summary>
+    /// <c>new T[n]</c> as an owned array: <c>new OwnedArray&lt;T&gt;(pool.New(n))</c> from a pool,
+    /// <c>OwnedArray&lt;T&gt;.New(n)</c> (a GC array) without one. <paramref name="mapNode"/> is the node the result
+    /// replaces (the creation, or the <c>new(x)</c> marker call).
+    /// </summary>
+    private ExpressionSyntax LowerArrayCreation(ArrayCreationExpressionSyntax node, ExpressionSyntax? allocator, ExpressionSyntax? mapNode = null)
     {
         mapNode ??= node;
         var arrayType = (IArrayTypeSymbol?)_model.GetTypeInfo(node).Type;
-        var element = arrayType?.ElementType;
         var visitedType = (ArrayTypeSyntax)Visit(node.Type)!;
         var size = visitedType.RankSpecifiers[0].Sizes[0].WithoutTrivia();
         var ranks = visitedType.RankSpecifiers.Count;
@@ -200,18 +295,6 @@ internal sealed partial class Lowerer
         var elementSyntax = innermost is null ? visitedType.ElementType.WithoutTrivia() : WrapArray(visitedType.ElementType.WithoutTrivia(), innermost, ranks, 1);
         var owner = ranks > 1 || _facts.IsOwned(innermost);
         var lowered = ArrayWrapper(owner, elementSyntax);
-
-        var allocator = explicitAllocator;
-        if (explicitAllocator is not null && element is not null && explicitOriginal is not null
-            && !Serves(_model.GetTypeInfo(explicitOriginal).Type, element))
-        {
-            Report(KeenDiagnostics.KEEN001_Syntax, mapNode,
-                $"'{explicitOriginal}' doesn't serve '{element.ToDisplayString()}[]': a Pool<{element.ToDisplayString()}> does.");
-        }
-        else if (explicitAllocator is null && element is not null && !heap)
-        {
-            allocator = ResolveAllocator(node, element);
-        }
 
         ExpressionSyntax result;
         if (allocator is not null)
@@ -238,196 +321,14 @@ internal sealed partial class Lowerer
     }
 
     private static bool Serves(ITypeSymbol? allocator, ITypeSymbol element)
-        => OwnershipFacts.ServedElementType(allocator) is { } served && SymbolEqualityComparer.Default.Equals(served, element);
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // Rule 7: allocators, and where 'new T[n]' finds one
-    // ---------------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// A block allocator: a <c>using</c> local that an unnamed <c>using new A(...);</c> desugared to, or a named
-    /// <c>using Pool&lt;T&gt; name = ...;</c>. The compiler drops it (rule 3) instead of C#'s <c>using</c>.
-    /// </summary>
-    private bool IsAllocatorDeclaration(LocalDeclarationStatementSyntax declaration) => Allocators.IsAllocatorDeclaration(declaration, _model);
-
-    private static bool IsUnnamed(string name) => Allocators.IsUnnamed(name);
-
-    /// <summary>
-    /// The allocator serving <c>element[]</c> at <paramref name="site"/>: the innermost block allocator declared before it,
-    /// then the type's allocators (in an instance member). Null when none does.
-    /// </summary>
-    private ExpressionSyntax? ResolveAllocator(SyntaxNode site, ITypeSymbol element)
-    {
-        for (SyntaxNode child = site, parent = site.Parent!; parent is not null; child = parent, parent = parent.Parent!)
-        {
-            if (parent is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BaseTypeDeclarationSyntax or FieldDeclarationSyntax or PropertyDeclarationSyntax)
-            {
-                break;
-            }
-
-            IReadOnlyList<StatementSyntax>? statements = parent switch
-            {
-                BlockSyntax block => block.Statements,
-                SwitchSectionSyntax section => section.Statements,
-                CompilationUnitSyntax unit => [.. unit.Members.OfType<GlobalStatementSyntax>().Select(g => g.Statement)],
-                _ => null,
-            };
-            var statement = child is GlobalStatementSyntax global ? global.Statement : child as StatementSyntax;
-            if (statements is null || statement is null)
-            {
-                continue;
-            }
-
-            for (var j = IndexOf(statements, statement) - 1; j >= 0; j--)
-            {
-                if (statements[j] is LocalDeclarationStatementSyntax declaration
-                    && IsAllocatorDeclaration(declaration)
-                    && Serves(_model.GetTypeInfo(declaration.Declaration.Type).Type, element))
-                {
-                    return IdentifierName(Escape(declaration.Declaration.Variables[0].Identifier.ValueText));
-                }
-            }
-        }
-
-        // Class allocators: only from an instance member's body. A field or property initializer can't use 'this', so
-        // an array created there comes from the default.
-        var member = _model.GetEnclosingSymbol(site.SpanStart);
-        while (member is IMethodSymbol { MethodKind: MethodKind.LambdaMethod or MethodKind.AnonymousFunction or MethodKind.LocalFunction })
-        {
-            member = member.ContainingSymbol;
-        }
-
-        if (member is null or IFieldSymbol or IPropertySymbol || member.IsStatic || member.ContainingType is not { } type)
-        {
-            return null;
-        }
-
-        var allocators = type.GetMembers().OfType<IFieldSymbol>()
-            .Where(f => OwnershipFacts.IsAllocatorField(f) && Serves(f.Type, element))
-            .ToList();
-        if (allocators.Count == 0)
-        {
-            return null;
-        }
-
-        if (allocators.Count > 1 && allocators.All(a => !IsUnnamed(a.Name)))
-        {
-            var e = element.ToDisplayString();
-            Report(KeenDiagnostics.KEEN005_AmbiguousAllocator, site,
-                $"'{allocators[0].Name}' and '{allocators[1].Name}' both serve '{e}[]' here. Write 'new({allocators[0].Name}) {e}[n]' to pick one.");
-        }
-
-        return ParseExpression("this." + Escape(allocators[0].Name));
-    }
-
-    private static int IndexOf(IReadOnlyList<StatementSyntax> statements, StatementSyntax statement)
-    {
-        for (var i = 0; i < statements.Count; i++)
-        {
-            if (statements[i] == statement)
-            {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
-    /// <summary>KEEN005: two allocators declared in one block serve the same type, and one of them is unnamed.</summary>
-    private void CheckBlockAllocators(IReadOnlyList<StatementSyntax> statements)
-    {
-        var seen = new List<(VariableDeclaratorSyntax Declarator, ITypeSymbol Served)>();
-        VariableDeclaratorSyntax? objects = null;
-        foreach (var statement in statements)
-        {
-            if (statement is not LocalDeclarationStatementSyntax declaration || !IsAllocatorDeclaration(declaration))
-            {
-                continue;
-            }
-
-            var allocatorType = _model.GetTypeInfo(declaration.Declaration.Type).Type;
-            if (Allocators.ServesObjects(allocatorType))
-            {
-                var current = declaration.Declaration.Variables[0];
-                if (objects is not null && (IsUnnamed(current.Identifier.ValueText) || IsUnnamed(objects.Identifier.ValueText)))
-                {
-                    Report(KeenDiagnostics.KEEN005_AmbiguousAllocator, current,
-                        "Another allocator in this block already serves objects ('new C(...)'), and an unnamed one could never be picked over it. Name both and write 'new(name) C(...)'.");
-                }
-
-                objects = current;
-            }
-
-            if (OwnershipFacts.ServedElementType(allocatorType) is not { } served)
-            {
-                continue;
-            }
-
-            var declarator = declaration.Declaration.Variables[0];
-            foreach (var (earlier, earlierServed) in seen)
-            {
-                if (SymbolEqualityComparer.Default.Equals(served, earlierServed)
-                    && (IsUnnamed(declarator.Identifier.ValueText) || IsUnnamed(earlier.Identifier.ValueText)))
-                {
-                    ReportDuplicateAllocator(declarator, served);
-                    break;
-                }
-            }
-
-            seen.Add((declarator, served));
-        }
-    }
-
-    /// <summary>KEEN005: two allocator fields of one type serve the same type, and one of them is unnamed.</summary>
-    private void CheckTypeAllocators(INamedTypeSymbol type)
-    {
-        var seen = new List<IFieldSymbol>();
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(OwnershipFacts.IsAllocatorField))
-        {
-            if (OwnershipFacts.ServedElementType(field.Type) is not { } served)
-            {
-                continue;
-            }
-
-            if (seen.Any(earlier => Serves(earlier.Type, served) && (IsUnnamed(field.Name) || IsUnnamed(earlier.Name)))
-                && field.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
-                && declarator.SyntaxTree == _tree)
-            {
-                ReportDuplicateAllocator(declarator, served);
-            }
-
-            seen.Add(field);
-        }
-    }
-
-    private void ReportDuplicateAllocator(VariableDeclaratorSyntax declarator, ITypeSymbol served)
-    {
-        var e = served.ToDisplayString();
-        Report(KeenDiagnostics.KEEN005_AmbiguousAllocator, declarator,
-            $"Another allocator in this scope already serves '{e}[]', and an unnamed one could never be picked over it. Name both ('using Pool<{e}> name = ...') and write 'new(name) {e}[n]'.");
-    }
-
-    /// <summary>Removes the <c>[global::__KeenAllocator]</c> marker from an allocator field, keeping its leading trivia.</summary>
-    private static FieldDeclarationSyntax RemoveAllocatorAttribute(FieldDeclarationSyntax visited)
-    {
-        var list = visited.AttributeLists.FirstOrDefault(l => l.Attributes.Any(a => a.Name.ToString().EndsWith(Desugarer.AllocatorAttributeName, System.StringComparison.Ordinal)));
-        if (list is null)
-        {
-            return visited;
-        }
-
-        var leading = list.GetLeadingTrivia();
-        var without = visited.WithAttributeLists(visited.AttributeLists.Remove(list));
-        var first = without.GetFirstToken();
-        return without.ReplaceToken(first, first.WithLeadingTrivia(leading));
-    }
+        => Allocators.ServedElementType(allocator) is { } served && SymbolEqualityComparer.Default.Equals(served, element);
 
     // ---------------------------------------------------------------------------------------------------------------
     // Rule 10: consuming methods
     // ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A call of a <c>[ConsumesThis]</c> method on an owned local or parameter, <c>b.Build()</c>: the receiver moves with
+    /// A call of a <c>[Consuming]</c> method on an owned local or parameter, <c>b.Build()</c>: the receiver moves with
     /// Patina's clearing move, <c>global::Patina.Own.Move(ref b).Build()</c>. Patina would move <c>b</c> anyway; clearing
     /// it keeps the drop at the end of its scope from disposing the builder a second time. Null for any other call.
     /// </summary>
@@ -449,8 +350,8 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// Whether the body of a <c>[ConsumesThis]</c> method moves <c>this</c> itself: it returns <c>this</c>, passes it to
-    /// an owning parameter, or calls another <c>[ConsumesThis]</c> method on it. Then the compiler writes no drop, and
+    /// Whether the body of a <c>[Consuming]</c> method moves <c>this</c> itself: it returns <c>this</c>, passes it to
+    /// an owning parameter, or calls another <c>[Consuming]</c> method on it. Then the compiler writes no drop, and
     /// Patina checks that every path releases or moves the receiver (PAT001).
     /// </summary>
     private bool MovesThis(MethodDeclarationSyntax node)
@@ -487,7 +388,7 @@ internal sealed partial class Lowerer
         => ((SyntaxNode?)node.Body ?? node.ExpressionBody)?.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)) ?? [];
 
     /// <summary>
-    /// Rule 10: a <c>[ConsumesThis]</c> method's body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the
+    /// Rule 10: a <c>[Consuming]</c> method's body runs in <c>try { ... } finally { this.Dispose(); }</c>, so the
     /// receiver drops when the method returns, the way Patina wants <c>this</c> discharged (released on every path).
     /// Fields the body took are empty by then.
     /// </summary>
@@ -498,9 +399,9 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// Whether to emit <c>[ReturnsThis]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.ks</c>
+    /// Whether to emit <c>[return: This]</c> on <paramref name="symbol"/>: a non-abstract instance method of a <c>.ks</c>
     /// class whose every <c>return</c> (or expression body) is <c>this</c>, returning the class, a base class or an
-    /// interface of it. Not when the method already says so, or is <c>[ConsumesThis]</c> (PAT031). A struct's
+    /// interface of it. Not when the method already says so, or is <c>[Consuming]</c> (PAT031). A struct's
     /// <c>return this</c> is a copy, not the receiver, so structs are left alone.
     /// </summary>
     private bool InfersReturnsThis(MethodDeclarationSyntax node, IMethodSymbol symbol)

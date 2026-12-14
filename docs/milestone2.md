@@ -3,6 +3,10 @@
 Dec 14, 2026. The working spec for milestone 2 in [design.md](design.md): desugar `move`, `take`, `gc` and `using new`;
 lower owned classes with compiler-written drops; resolve `new` by scope.
 
+> **Later changes.** Scope routing (`using new`, `uses allocator`) was replaced by explicit allocators: see
+> [Explicit allocators](#explicit-allocators-after-arena-regions). Patina 1.4.1 renamed `[ConsumesThis]` to `[Consuming]`
+> and `[ReturnsThis]` to `[return: This]`; this document uses the new names.
+
 **Exit criterion:** the spike workload compiles from `.ks` source with no hand-written `Dispose` calls. Two proofs:
 
 1. **Samples:** the Router/Frame example from design.md, and the patterns in [patterns.md](patterns.md) that milestone 2
@@ -46,7 +50,7 @@ Everything else in a `.ks` file is C# and passes through unchanged.
 | `using new Pool<T>(...);` | An unnamed allocator. In a class body it belongs to each instance; in a block, to the rest of the block. It routes `new` for the types it serves. |
 | `using Pool<T> name = new(...);` | The same, named, so code can talk to the allocator. |
 | `new T[n]`, `new(x) T[n]` | Allocates from the nearest allocator that serves `T[]`, or from `x`. |
-| `[ConsumesThis] R M()` (Patina's attribute) | A consuming method: calling it moves the receiver, and the receiver is dropped when the method returns, unless the method moved it. A method that returns `this` on every path is a fluent step: the compiler marks it `[ReturnsThis]`. (An earlier draft wrote `M(move this)`; see design.md, "Consuming methods".) |
+| `[Consuming] R M()` (Patina's attribute) | A consuming method: calling it moves the receiver, and the receiver is dropped when the method returns, unless the method moved it. A method that returns `this` on every path is a fluent step: the compiler marks it `[return: This]`. (An earlier draft wrote `M(move this)`; see design.md, "Consuming methods".) |
 
 ## Lowering rules
 
@@ -78,15 +82,15 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
    - **Library change:** `Pool<T>.New(int length)` returns a lease of `length <= SlotLength` elements.
 9. *(Removed Dec 14, 2026.)* `gc { ... }` lowered to `Gc.Begin()`/`Gc.End()` markers that the allocation verifier
    exempted. It left the language with allocation verification ([plan.md](plan.md), decision 7).
-10. **Consuming methods** (`[ConsumesThis]`): the method body is wrapped in `try { ... } finally { this.Dispose(); }`, so
-    the receiver is released on every path, which is how Patina wants `this` discharged in a `[ConsumesThis]` method.
+10. **Consuming methods** (`[Consuming]`): the method body is wrapped in `try { ... } finally { this.Dispose(); }`, so
+    the receiver is released on every path, which is how Patina wants `this` discharged in a `[Consuming]` method.
     Fields the body moved out with `take` are already empty. A body that moves `this` itself (returns it, passes it to an
-    owning parameter, or calls another `[ConsumesThis]` method on it) gets no drop, and Patina checks the other paths
+    owning parameter, or calls another `[Consuming]` method on it) gets no drop, and Patina checks the other paths
     (PAT001). The call site needs no `move`: `b.Build()` on an owned local or parameter lowers to
     `global::Patina.Own.Move(ref b).Build()`, so `b` is moved for Patina (a later use is PAT002) and empty at run time
     (its own drop does nothing). A borrowed receiver (`in`, `ref`, a field) is Patina's PAT028. A non-abstract instance
-    method of a `.ks` class whose every `return` (or expression body) is `this` gets `[global::Patina.ReturnsThis]`,
-    unless it has it already or is `[ConsumesThis]`, so the attribute reaches metadata; user code writes `[ReturnsThis]`
+    method of a `.ks` class whose every `return` (or expression body) is `this` gets `[return: global::Patina.This]`,
+    unless it has it already or is `[Consuming]`, so the attribute reaches metadata; user code writes `[return: This]`
     only on abstract and interface methods.
 
 ## Keen# diagnostics (initial set)
@@ -96,13 +100,15 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
 | KEEN001 | Syntax error in a Keen# form (for example `move` on an expression that isn't a variable or field) |
 | KEEN002 | `take` on something other than a field |
 | KEEN003 | Retired (Dec 14, 2026). It reported `new T[n]` with no allocator in a `NoGC` assembly; the levels are gone |
-| KEEN004 | Retired (Patina 1.3.0). It required `move` on the receiver of a consuming method; with `[ConsumesThis]` the call site needs none. The ID is not reused |
-| KEEN005 | Two unnamed allocators serving the same type in one scope (design.md, "Named and unnamed allocators") |
+| KEEN004 | Retired (Patina 1.3.0). It required `move` on the receiver of a consuming method; with `[Consuming]` the call site needs none. The ID is not reused |
+| KEEN005 | Retired with scope routing. It reported two unnamed allocators serving the same type in one scope. The ID is not reused |
 | KEEN006 | An owned local or parameter handed to a new owner without `move`: an argument to an owning parameter, or a value stored in an owned field (added in phase 1, see [Patina interplay](#patina-interplay)) |
 | KEEN007 | `move` into a parameter that only borrows: nothing would own the value (added in phase 1) |
 | KEEN008 | Info: `using var` on a value Keen# already drops at scope end (phase 2) |
-| KEEN009 | A `uses allocator` method called with no allocator in scope (phase 3) |
-| KEEN010 | An owned class that can't come from the arena asked for: `new(arena) C()` of a class whose drop does something (an arena never runs drops), a native class created without a `NativeArena`, a class allocated from both an `Arena` and a `NativeArena`, or a native class with a managed field (phase 3) |
+| KEEN009 | Retired with `uses allocator`. It reported a `uses allocator` method called with no allocator in scope. The ID is not reused |
+| KEEN010 | An owned class that can't come from the arena asked for: `new(arena) C()` of a class whose drop does something (an arena never runs drops), a native class created without a `NativeArena`, a class allocated from both an `Arena` and a `NativeArena`, or a native class with a managed field (phase 3); also `new(pool) C()` of a class an `InstancePool<C>` can't reuse, or one that is also an arena class |
+| KEEN011 | A leftover `using new A(...);` (block or class scope) or `using A name` in a type body: scope routing was removed. The message gives the fix: declare the allocator as a local or field and write `new(x)` at each allocation |
+| KEEN012 | A leftover `uses allocator`: the message gives the fix, an allocator parameter (`ref TArena arena` where `TArena : struct, IArena`) |
 
 Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.ks` locations.
 
@@ -359,9 +365,9 @@ recover most of it, and is a compiler optimization left for later.
 | 8 | `var b = new(other) long[4];` | `var b = new global::KeenSharp.OwnedArray<long>(other.New(4));` |
 | 4 | `items[i] = new Res("b");`, `LineAt(i) = default;` | `global::KeenSharp.Drop.Replace(ref items[i], new Res("b"));`, `global::KeenSharp.Drop.Replace(ref LineAt(i), default);` |
 | 1 | `lines[i] = take LineAt(j);` | `global::KeenSharp.Drop.Replace(ref lines[i], global::Patina.Own.Take(ref LineAt(j)));` |
-| 10 | `[ConsumesThis] public Request Build() => new Request(take _body);` | `[ConsumesThis] public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
+| 10 | `[Consuming] public Request Build() => new Request(take _body);` | `[Consuming] public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
 | 10 | `var r = b.Build();` (`b` an owned local) | `var r = global::Patina.Own.Move(ref b).Build();` |
-| 10 | `public B Url(string u) { _url = u; return this; }` | `[global::Patina.ReturnsThis] public B Url(string u) { _url = u; return this; }` |
+| 10 | `public B Url(string u) { _url = u; return this; }` | `[return: global::Patina.This] public B Url(string u) { _url = u; return this; }` |
 
 `KeenSharp.Core` gained `OwnedArray<T>` (an `[Owned]` struct over a GC array or a `Pool<T>`
 lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked `ref` indexer, `Span`, `Memory`,
@@ -405,21 +411,21 @@ it doesn't report them.
 - **Overwrites store, then drop.** `x = new ...` creates the new value before the old one drops (Rust's order too).
   With a pool at capacity that matters: the terminal's region scroll drops the top line first (`LineAt(top) =
   default;`) so its buffer is back before the new line takes one. `= default` is the drop idiom, Rust's `drop(x)`.
-- **Consuming methods are Patina's `[ConsumesThis]` (since Patina 1.3.0).** As first built, `M(move this)` desugared to
+- **Consuming methods are Patina's `[Consuming]` (since Patina 1.3.0).** As first built, `M(move this)` desugared to
   a trailing marker parameter (`global::__KeenThis __keenThis = default`), the builder steps were consuming methods that
   returned `this` behind a drop flag (`__keenKeep`), and a call needed `move` on its receiver (KEEN004). design.md now
   writes the attribute instead, and Patina 1.3.0 checks it: the call moves the receiver (a later use is PAT002,
   "consumed by 'Build()'" when written by hand), a borrowed receiver is PAT028, and the method must discharge `this`
   (PAT001). So the marker, the drop flag and KEEN004 are gone; `move this` in a parameter list is KEEN001, naming the
-  attribute ("'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R Build()'"). The
+  attribute ("'move this' was replaced by the [Consuming] attribute: write '[Consuming] public R Build()'"). The
   compiler recognizes the attribute the way Patina does: on the method, a method it overrides, or an interface method
   it implements. On a type that isn't owned, the compiler writes no drop (Patina reports the attribute there, PAT027).
 - **The call moves the receiver with a clearing move.** Patina moves `b` for `b.Build()` but doesn't clear it, so the
   drop at the end of `b`'s scope would be PAT002 and, at run time, a second `Dispose`. The lowering writes
   `Own.Move(ref b).Build()` for an owned local or parameter; `(move b).Build()` lowers to the same. Patina's message
   for a later use is then "used after it was moved" rather than "consumed by 'Build()'".
-- **`[ReturnsThis]` is inferred, on classes only.** The fluent steps are plain methods that return `this`; Patina needs
-  `[ReturnsThis]` to treat `b.Url(u);` as a borrow of `b` and `new B().Url(u).Build()` as one owner flowing through the
+- **`[return: This]` is inferred, on classes only.** The fluent steps are plain methods that return `this`; Patina needs
+  `[return: This]` to treat `b.Url(u);` as a borrow of `b` and `new B().Url(u).Build()` as one owner flowing through the
   chain. The compiler emits it on a non-abstract instance method of a `.ks` class whose every return is `this` (in
   parentheses or a cast too; returns inside lambdas and local functions don't count), returning the class, a base class
   or an interface of it, and not async. A struct's `return this` is a copy, not the receiver, so structs don't get it.
@@ -444,11 +450,11 @@ What phase 2 found, against Patina.NET 1.2.0:
    then `OwnerArray<T>`'s own use of `OwnedArray<T>` and `Lease<T>` (whose `T` isn't `[MoveSafe]`, because they expose
    `Memory<T>`) is PAT026. Those types hold the array and never copy an element, so `KeenSharp.Core` suppresses PAT026
    around those three lines.
-4. **Consuming methods** (since Patina 1.3.0, `[ConsumesThis]`). `b.Build()` and `(move b).Build()` both lower to
+4. **Consuming methods** (since Patina 1.3.0, `[Consuming]`). `b.Build()` and `(move b).Build()` both lower to
    `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at the `.ks` line and `b`'s own drop is quiet. Inside the
    method, Patina treats `this` like an `[Owns]` parameter; the compiler's `this.Dispose()` in the `finally` releases it
    on every path, so PAT001 is quiet, also when the body took some fields first. A call on an `in` parameter is PAT028
-   at the `.ks` line. A fluent chain on a temporary, with the inferred `[ReturnsThis]` on its steps, is quiet.
+   at the `.ks` line. A fluent chain on a temporary, with the inferred `[return: This]` on its steps, is quiet.
 5. **An explicit `Dispose()` on an owned local is PAT004** at the compiler's drop ("may already have been released"):
    correct, since Keen# code doesn't call `Dispose`.
 
@@ -621,7 +627,7 @@ No lowered file needs a pragma; the solution builds with 0 warnings under strict
 
 Dec 14, 2026. Phase 3 left arena objects unchecked: a node could outlive its arena. This pass closes that gap with
 design.md's "Arena objects and their regions": arena objects can be shared freely, but they can't leave their arena.
-The rule is Patina's (1.4.0, PAT032-PAT034), checked on the lowered C#; Keen# writes the attributes it needs. Code:
+The rule is Patina's (1.4.1, PAT032-PAT035), checked on the lowered C#; Keen# writes the attributes it needs. Code:
 `src/KeenSharp.Compiler/Regions.cs` (parameter inference), the attribute emission in `Lowerer.cs`, `Lowerer.Phase3.cs`
 and `Lowerer.Native.cs`, `src/KeenSharp.Core/ArenaGeneration.cs` and the generation hooks in `Arena`, `NativeArena` and
 `Allocator`; tests in `tests/KeenSharp.Compiler.Tests` (`RegionTests`, `ArenaCheckTests`), `tests/KeenSharp.Core.Tests`
@@ -706,7 +712,8 @@ Release timings are unchanged within noise ([the binary-trees README](../benchma
 
 - **Use after an explicit `Reset()`** of a named arena in the same block (`scratch.Reset(); node.Sum();`): the region is
   lexical, so Patina doesn't see it (design.md wants it reported). The debug check catches it
-  (`ArenaCheckTests.A_Managed_Arena_Object_Used_After_A_Reset_Throws`).
+  (`ArenaCheckTests.A_Managed_Arena_Object_Used_After_A_Reset_Throws`). (Closed by PAT035; see
+  [Explicit allocators](#explicit-allocators-after-arena-regions).)
 - **An arena object stored into another parameter's object from inside an arena class** (`child.parent = this`) is
   PAT032: two caller regions are unrelated unless `[StoredIn]` says so, and inference only infers it for a parameter
   stored into another, not for `this`.
@@ -714,3 +721,100 @@ Release timings are unchanged within noise ([the binary-trees README](../benchma
   as borrows inside it, but a method group from elsewhere isn't.
 - **Structured concurrency** (tasks started and waited for in one block) and a `Send`/`Sync`-style thread check.
 - Conditional access (`node?.M()`) is not checked by the debug check.
+
+## Explicit allocators (after arena regions)
+
+Dec 14, 2026. Scope routing made allocations look the same while meaning different things: a plain `new` went to
+whatever `using new` was in scope, which needed a resolution order, named vs unnamed allocator rules, class-scoped
+allocators and a hidden `uses allocator` parameter. Now every allocation says where its memory comes from, and the only
+implicit thing is drops. design.md, "Allocators", is the spec; this records how it was built.
+
+### The language
+
+| Before | Now |
+| --- | --- |
+| `using new Arena();` then `new TreeNode(...)` | `var arena = new Arena();` then `new(arena) TreeNode(...)` |
+| `using new Pool<byte>(...);` in a class body, `new byte[n]` | `private Pool<byte> _pool = new(...);`, `new(_pool) byte[n]` |
+| `static TreeNode BottomUpTree(int d) uses allocator` | `static TreeNode BottomUpTree<TArena>(ref TArena arena, int d) where TArena : struct, IArena` |
+| `new(heap) Node()` | `new Node()`: plain `new` is always the GC heap |
+| A span from a pool: not supported | `Span<byte> buf = new(pool) byte[n];`, returned at the end of the block |
+| Objects from a pool: not supported | `new(InstancePool<Message>.Shared) Message(...)`: owned, returned when dropped |
+
+Leftovers are errors whose message is the fix: KEEN011 for `using new` (and `using A name` in a type body), KEEN012 for
+`uses allocator`, KEEN001 for `new(heap)`. KEEN005 and KEEN009 are retired. The desugarer turns each leftover into
+something that binds (a plain local or field; the two words removed), so the rest of the file still reports normally.
+
+### How the rules came out
+
+- **Allocators are owned values.** An allocator local is an owned local (dropped in reverse declaration order, so after
+  what came from it); an allocator field is an owned field, dropped after the other owned fields; a static allocator
+  field is `[Owns]` and lives for the app (`Pools.Bodies`). `using var` on one is C#'s using, with KEEN008's info.
+- **Arena classes** are decided from `new(arena) C(...)` sites only. An arena type parameter's backing is solved over
+  the calls that instantiate its method (inferred type arguments, through callers that pass their own type parameter
+  on), so `BottomUpTree<TArena>` makes `TreeNode` an object when every caller passes an `Arena` and a native struct when
+  every caller passes a `NativeArena`; both in one compilation is KEEN010, as before. `__KeenNew` is constrained to
+  `IArena` for both representations: managed calls `NewObject<C>()`, native calls
+  `KeenSharp.Native.Allocator.NewObject<C, TArena>` (`IArena.New<C>()`), or `NewObjectWithGeneration` in Debug.
+- **Pooled classes.** `new(pool) C(...)` from an `InstancePool<C>` (or an `IInstancePool<C>` parameter) makes `C` a
+  pooled class: still owned and move-checked, with `IPoolObject<C>`, a blank constructor, the pool it came from in a
+  field, and `__KeenInit`/`__KeenNew` as an arena class has. Its compiler-written drop drops the owned fields (or runs
+  the hand-written `Dispose` first) and then calls `InstancePool<C>.ReturnToPool(this)`, which does nothing for an
+  object from the heap. A class is pooled or an arena class, not both (KEEN010).
+- **Spans from pools.** `Span<T> buf = new(pool) T[n];` lowers to `scoped Span<T> buf = pool.Rent(n, out var
+  __keenBufN);` with `pool.Return(__keenBufN);` in a `finally` around the rest of the block. It works for `Pool<T>`,
+  `NativePool<T>` and `IBufferPool<T>` parameters, since `Rent`/`Return` are the interface. `scoped` makes returning
+  the span a C# error. Elsewhere, `new(pool) T[n]` must be an owned array (`T[]`), or it is KEEN001 with the fix.
+  `Span<T> s = new(arena) T[n];` is `arena.NewArray<T>(n)`.
+- **Hoisting** now applies to a named arena local that starts a loop body, when every use of it in the body is
+  `new(arena)`, a method call on it other than `Dispose`, or a `ref`/`in` argument. A `move`, a copy, an assignment or a
+  lambda capture keeps it in place. The lowering is unchanged: one arena before the outermost loop its initializer
+  allows, `Reset()` in a `finally` at the end of each iteration.
+- **Regions.** An object's region is the scope of the arena named in `new(x)`: a local's block (or the hoisted `try`),
+  an arena parameter's caller region, an arena field's instance. A method that returns an arena class and takes an
+  arena gets `[return: RegionOf(nameof(arena))]` (and `RegionOf` for its arena-object parameters, which the default
+  would have allowed), so a node from its arena parameter can be returned. A constructor parameter kept by
+  `new(arena) C(p)` inside a method with an arena parameter is `[StoredIn(nameof(arena))]`.
+- **Reset is a region boundary (Patina PAT035).** A local holding an arena object allocated from an arena local or
+  parameter is reported when it is used after that arena's `Reset()` (an `[InvalidatesBorrows]` call) or `Dispose()`:
+  later in the method with no new allocation into it in between, or earlier in a loop that runs the reset when the value
+  comes from before the loop. A reset in a branch that only returns doesn't count. Collections that held arena objects
+  aren't judged by it (PAT032 judges the store). The hoisted `finally` resets never trigger it, because the values are
+  declared inside the loop.
+
+### The library
+
+| | Before | Now |
+| --- | --- | --- |
+| Arenas | `Arena : IObjectAllocator`; `NativeArena : IAllocator` | both `IArena` (`New<T>`, `NewArray<T>`, `NewObject<T>`, `Reset`, `Generation`); `NativeArena.NewObject<T>` throws |
+| Objects per class | public `ObjectArena<T>` (`New()`, `Reset()`); `Arena`'s own `ArenaObjectList<T>` | internal `ObjectArena<T>`, the per-class list inside `Arena` |
+| Buffer pools | `Pool<T>`, `NativePool<T>` with leases | also `IBufferPool<T>`: `Rent(n, out PoolToken)`, `Return(PoolToken)` |
+| Object pools | none | `InstancePool<T>` with `.Shared`, `IInstancePool<T>`, `IPoolObject<T>` |
+| Native class allocation | `Allocator.New<T, TAlloc>` / `NewWithGeneration` (header before) | `Allocator.NewObject<T, TArena>` / `NewObjectWithGeneration` (generation after the struct) |
+
+`InstancePool<T>.Shared` keeps up to 8 objects per thread and a bounded store (64, or 16 per processor) behind a lock,
+like `ArrayPool<T>.Shared`; a local `InstancePool<T>` is single-threaded. Both are bounded, and a full or dropped pool
+lets the GC have what comes back. Making `ObjectArena<T>` internal doesn't change what an arena class may be: the
+library already serves any class through `Arena.NewObject<T>`, but the compiler still requires an arena class to have no
+base or derived class (its `__KeenInit` resets only its own fields), so class hierarchies in arenas remain a gap for the
+JSON sample.
+
+### binarytrees
+
+`binarytrees.ks` has an arena per stretch tree, per long-lived tree and per worker iteration, and
+`BottomUpTree<TArena>(ref TArena arena, int depth)` allocates with `new(arena) TreeNode(...)`. The worker's arena is
+hoisted and reset per tree, as before. `BinaryTrees.KeenNative` still builds the same file with
+`global using Arena = KeenSharp.Native.NativeArena;`. `PooledGC` allocates through `Arena.NewObject<TreeNode>()`.
+
+Not remeasured yet: the binary-trees and terminal tables elsewhere predate this change. The native nodes now come
+from `IArena.New<TreeNode>()` (a bump of a constant size) where `uses allocator` went through
+`IAllocator.Allocate(size, alignment)` with a run-time alignment check, which may matter for the 10–14% gap measured
+against `NoGC`; a full interleaved before/after run is still to do.
+
+### Not handled
+
+- The compiler doesn't accept a generic pool parameter for owned arrays (`T[] a = new(p) T[n]` with `p` an
+  `IBufferPool<T>` parameter): a lease type per backing would be needed. Spans from it work.
+- Native objects come only from arenas: there is no native object pool (a native class would need per-object drops).
+- Hoisting still applies only to the first statement of a loop body.
+- PAT035 follows locals only: an arena object kept in a field and used after its arena's `Reset()` is left to the debug
+  check, and so is a `Reset()` inside a callee that was passed the arena by `ref`.

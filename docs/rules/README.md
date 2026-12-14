@@ -11,7 +11,7 @@ allocations in the code you mark:
 - Compiler-generated code for a marked member (lambdas, local functions, iterator and async state machines) is checked
   with it.
 
-Allocating through an allocator or pool is fine, managed or native: KeenSharp's `Arena`, `Pool<T>`, `ObjectArena<T>`,
+Allocating through an allocator or pool is fine, managed or native: KeenSharp's `Arena`, `Pool<T>`, `InstancePool<T>`,
 `OwnedArray<T>` and `NativeArena`, `ArrayPool<T>`, and the others in
 [recognized-pools.txt](../../src/KeenSharp.Analyzers.Allocations/recognized-pools.txt). So is `throw new X(...)`: an
 exception allocates only on a failure path.

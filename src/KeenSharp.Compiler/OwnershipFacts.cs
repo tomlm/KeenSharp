@@ -17,9 +17,11 @@ namespace KeenSharp.Compiler;
 ///   <item>Disposable values the code created: a <c>.ks</c> local or field of an <see cref="System.IDisposable"/> type
 ///   (a BCL type, <c>IMemoryOwner&lt;T&gt;</c>) holding a value from <c>new</c> or a call. Parameters of such types
 ///   borrow.</item>
-///   <item>Arena classes (phase 3): an owned class allocated from an arena somewhere (<c>using new Arena(); new C()</c>)
-///   whose drop would do nothing is not lowered as owned at all. The arena frees its objects at once, so no value of
-///   the class is dropped, wherever it came from; see <see cref="IsArenaClass"/>.</item>
+///   <item>Arena classes (phase 3): an owned class allocated from an arena somewhere (<c>new(arena) C()</c>) whose drop
+///   would do nothing is not lowered as owned at all. The arena frees its objects at once, so no value of the class is
+///   dropped, wherever it came from; see <see cref="IsArenaClass"/>.</item>
+///   <item>Pooled classes: an owned class allocated from an object pool somewhere (<c>new(pool) C()</c>) stays owned, and
+///   its drop returns it to its pool; see <see cref="IsPooledClass"/>.</item>
 /// </list>
 /// </summary>
 internal sealed class OwnershipFacts
@@ -31,7 +33,9 @@ internal sealed class OwnershipFacts
     private readonly HashSet<ITypeSymbol> _inProgress = new(SymbolEqualityComparer.Default);
     private HashSet<INamedTypeSymbol>? _arenaClasses;
     private readonly HashSet<INamedTypeSymbol> _nativeClasses = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<IMethodSymbol, Backings> _callerBackings = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ITypeParameterSymbol, Backings> _typeParameterBackings = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _pooledClasses = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, string> _notPooledClasses = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, string> _notArenaClasses = new(SymbolEqualityComparer.Default);
     private bool _computingArenaClasses;
     private RegionInference? _regions;
@@ -140,17 +144,13 @@ internal sealed class OwnershipFacts
             return owned;
         }
 
-        owned = IsOwned(field.Type) || IsOwnedArray(field) || IsAllocatorField(field) || (IsDisposableValueType(field.Type) && IsCreatedInType(field));
+        owned = IsOwned(field.Type) || IsOwnedArray(field) || (IsDisposableValueType(field.Type) && IsCreatedInType(field));
         _fieldCache[field.OriginalDefinition] = owned;
         return owned;
     }
 
-    /// <summary>A field declared with <c>using</c> in a class or struct body: an allocator, dropped after the owned fields.</summary>
-    public static bool IsAllocatorField(IFieldSymbol field)
-        => field.GetAttributes().Any(a => a.AttributeClass?.Name == Desugarer.AllocatorAttributeName + "Attribute");
-
-    /// <summary>The element type an allocator of <paramref name="type"/> serves arrays of, or null: <c>KeenSharp.Pool&lt;E&gt;</c> serves <c>E[]</c>.</summary>
-    public static ITypeSymbol? ServedElementType(ITypeSymbol? type) => Allocators.ServedElementType(type);
+    /// <summary>A field holding an allocator (an arena or a pool): dropped after the other owned fields, which may have come from it.</summary>
+    public static bool IsAllocatorField(IFieldSymbol field) => Allocators.IsAllocatorType(field.Type);
 
     /// <summary>Whether some assignment in the field's type (or its initializer) stores a created value in it.</summary>
     private bool IsCreatedInType(IFieldSymbol field)
@@ -190,15 +190,13 @@ internal sealed class OwnershipFacts
     // -----------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Whether <paramref name="type"/> is an arena class: an owned <c>.ks</c> class that some <c>new</c> in the
-    /// compilation creates with an allocator serving objects (an <c>Arena</c>) in scope, or that such a class owns
-    /// through a field, and whose drop does nothing (it owns no resources, only other arena classes). An owned class
-    /// whose drop does something comes from the heap even with an arena in scope, and is dropped as before: an arena
-    /// never runs drops. The decision is per type:
-    /// no value of an arena class is dropped, wherever it was allocated. Values from an arena are freed by the arena;
-    /// a value allocated with plain <c>new</c> where no arena is in scope is a GC object whose drop would have done
-    /// nothing anyway. The class is lowered without <c>[Owned]</c>, <c>IDisposable</c> or drops, with what an arena needs
-    /// to reuse its objects (<c>IArenaObject&lt;C&gt;</c>, <c>__KeenInit</c>, <c>__KeenNew</c>).
+    /// Whether <paramref name="type"/> is an arena class: an owned <c>.ks</c> class that some <c>new(arena) C(...)</c> in
+    /// the compilation allocates from an arena, or that such a class owns through a field, and whose drop does nothing (it
+    /// owns no resources, only other arena classes). The decision is per type: no value of an arena class is dropped,
+    /// wherever it was allocated. Values from an arena are freed by the arena; a value from plain <c>new</c> is a GC
+    /// object whose drop would have done nothing anyway. The class is lowered without <c>[Owned]</c>, <c>IDisposable</c>
+    /// or drops, with what an arena needs to reuse its objects (<c>IArenaObject&lt;C&gt;</c>, <c>__KeenInit</c>,
+    /// <c>__KeenNew</c>).
     /// </summary>
     public bool IsArenaClass(ITypeSymbol? type)
     {
@@ -236,52 +234,56 @@ internal sealed class OwnershipFacts
     }
 
     /// <summary>
-    /// The backings the callers of a <c>uses allocator</c> method give it: an <c>Arena</c>, a <c>NativeArena</c>, or the
-    /// allocator their own callers gave them.
+    /// Whether <paramref name="type"/> is a pooled class: an owned <c>.ks</c> class that some <c>new(pool) C(...)</c>
+    /// allocates from an object pool (<c>InstancePool&lt;C&gt;</c>). It stays owned and move-checked; it gets what a pool
+    /// needs to hand its objects out again (<c>IPoolObject&lt;C&gt;</c>, <c>__KeenInit</c>, <c>__KeenNew</c>), and its drop
+    /// runs its cleanup and then returns it to the pool it came from (a heap object has none).
     /// </summary>
-    public Backings CallerBackings(IMethodSymbol method)
+    public bool IsPooledClass(ITypeSymbol? type)
     {
+        if (_computingArenaClasses || type is not INamedTypeSymbol { TypeKind: TypeKind.Class } named)
+        {
+            return false;
+        }
+
+        _arenaClasses ??= ComputeArenaClasses();
+        return _pooledClasses.Contains(named.OriginalDefinition);
+    }
+
+    /// <summary>Why objects of <paramref name="type"/> can't come from an object pool, or null.</summary>
+    public string? WhyNotPooledClass(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named)
+        {
+            return null;
+        }
+
+        _arenaClasses ??= ComputeArenaClasses();
+        return _notPooledClasses.TryGetValue(named.OriginalDefinition, out var reason) ? reason : null;
+    }
+
+    /// <summary>
+    /// What an arena of <paramref name="type"/> serves objects as. A concrete arena says itself; an arena type parameter
+    /// (<c>ref TArena a</c>) gets whatever its callers give it, solved over the calls in the compilation.
+    /// </summary>
+    public Backings BackingOf(ITypeSymbol? type)
+    {
+        if (type is not ITypeParameterSymbol parameter)
+        {
+            return Allocators.BackingOf(type);
+        }
+
         if (!_computingArenaClasses)
         {
             _arenaClasses ??= ComputeArenaClasses();
         }
 
-        return _callerBackings.TryGetValue(method.OriginalDefinition, out var backings) ? backings : Backings.None;
-    }
-
-    /// <summary>The backing of the allocator <paramref name="allocator"/> found at <paramref name="site"/>.</summary>
-    public Backings BackingAt(ObjectAllocator allocator, SyntaxNode site, SemanticModel model)
-    {
-        if (allocator.Kind != ObjectAllocatorKind.Caller)
-        {
-            return Allocators.BackingOf(allocator.Type);
-        }
-
-        return EnclosingFunction(site, model) is { } function ? CallerBackings(function) : Backings.None;
-    }
-
-    /// <summary>The method or local function <paramref name="site"/> is in (not through a lambda), or null.</summary>
-    public static IMethodSymbol? EnclosingFunction(SyntaxNode site, SemanticModel model)
-    {
-        for (var node = site.Parent; node is not null; node = node.Parent)
-        {
-            if (node is MethodDeclarationSyntax or LocalFunctionStatementSyntax)
-            {
-                return model.GetDeclaredSymbol(node) as IMethodSymbol;
-            }
-
-            if (node is AnonymousFunctionExpressionSyntax or BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BaseTypeDeclarationSyntax)
-            {
-                return null;
-            }
-        }
-
-        return null;
+        return _typeParameterBackings.TryGetValue(parameter.OriginalDefinition, out var backings) ? backings : Backings.None;
     }
 
     /// <summary>
-    /// Why an owned class created with an arena in scope can't be an arena class (its drop does something, or its
-    /// objects can't be reused), or null when it is one or no arena is in scope where it is created.
+    /// Why an owned class allocated from an arena can't be an arena class (its drop does something, or its objects can't
+    /// be reused), or null when it is one or nothing allocates it from an arena.
     /// </summary>
     public string? WhyNotArenaClass(ITypeSymbol? type)
     {
@@ -294,25 +296,14 @@ internal sealed class OwnershipFacts
         return _notArenaClasses.TryGetValue(named.OriginalDefinition, out var reason) ? reason : null;
     }
 
-    /// <summary>Whether an allocator serves the object <paramref name="creation"/> creates (explicitly, or by scope).</summary>
-    public static bool IsServedByObjectAllocator(BaseObjectCreationExpressionSyntax creation, SemanticModel model)
-    {
-        if (Allocators.IsInNewObjectIn(creation))
-        {
-            return true;
-        }
-
-        return creation.Initializer is null && Allocators.ResolveObjectAllocator(creation, model) is not null;
-    }
-
     private HashSet<INamedTypeSymbol> ComputeArenaClasses()
     {
         _computingArenaClasses = true;
         try
         {
             var keenClasses = new List<INamedTypeSymbol>();
-            var sites = new List<(INamedTypeSymbol Type, ExpressionSyntax Site, SemanticModel Model)>();
-            var calls = new List<(IMethodSymbol Callee, InvocationExpressionSyntax Site, SemanticModel Model)>();
+            var sites = new List<(INamedTypeSymbol Type, ITypeSymbol? Allocator)>();
+            var typeArguments = new List<(ITypeParameterSymbol Parameter, ITypeSymbol Argument)>();
             foreach (var tree in _keenTrees)
             {
                 var model = _compilation.GetSemanticModel(tree);
@@ -323,51 +314,71 @@ internal sealed class OwnershipFacts
                         keenClasses.Add(declared);
                     }
                     else if (node is BaseObjectCreationExpressionSyntax creation
+                        && Allocators.NewObjectInMarker(creation) is { } marker
                         && model.GetTypeInfo(creation).Type is INamedTypeSymbol created
-                        && IsKeenClassDeclaration(created)
-                        && IsServedByObjectAllocator(creation, model))
+                        && IsKeenClassDeclaration(created))
                     {
-                        sites.Add((created.OriginalDefinition, creation, model));
+                        sites.Add((created.OriginalDefinition, model.GetTypeInfo(Allocators.AllocatorOf(marker)).Type));
                     }
                     else if (node is InvocationExpressionSyntax call
-                        && model.GetSymbolInfo(call).Symbol is IMethodSymbol callee
-                        && Allocators.UsesAllocator(callee))
+                        && model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsGenericMethod: true } callee
+                        && IsDeclaredInKeen(callee.OriginalDefinition))
                     {
-                        calls.Add(((callee.ReducedFrom ?? callee).OriginalDefinition, call, model));
+                        var original = (callee.ReducedFrom ?? callee).OriginalDefinition;
+                        var arguments = (callee.ReducedFrom is null ? callee : callee.GetConstructedReducedFrom() ?? callee).TypeArguments;
+                        for (var k = 0; k < original.TypeParameters.Length && k < arguments.Length; k++)
+                        {
+                            typeArguments.Add((original.TypeParameters[k], arguments[k]));
+                        }
                     }
                 }
             }
 
-            // What each 'uses allocator' method is given: the allocators at its calls, through callers that pass theirs on.
+            // What each arena type parameter is given: the arenas its callers pass, through callers that pass theirs on.
             for (var changed = true; changed;)
             {
                 changed = false;
-                foreach (var (callee, site, model) in calls)
+                foreach (var (parameter, argument) in typeArguments)
                 {
-                    if (Allocators.ResolveObjectAllocator(site, model) is not { } allocator)
-                    {
-                        continue;
-                    }
-
-                    var given = BackingAt(allocator, site, model);
-                    var known = _callerBackings.TryGetValue(callee, out var b) ? b : Backings.None;
+                    var given = BackingOf(argument);
+                    var known = _typeParameterBackings.TryGetValue(parameter, out var b) ? b : Backings.None;
                     if ((known | given) != known)
                     {
-                        _callerBackings[callee] = known | given;
+                        _typeParameterBackings[parameter] = known | given;
                         changed = true;
                     }
                 }
             }
 
-            // Which backing each class is allocated with.
+            // Which backing each class is allocated with, and which classes come from object pools.
             var allocated = new Dictionary<INamedTypeSymbol, Backings>(SymbolEqualityComparer.Default);
-            foreach (var (type, site, model) in sites)
+            var pooled = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var (type, allocator) in sites)
             {
-                var backing = Allocators.IsInNewObjectIn((ExpressionSyntax)site)
-                    && site.Parent?.Parent?.Parent is InvocationExpressionSyntax marker
-                        ? Allocators.BackingOf(model.GetTypeInfo(marker.ArgumentList.Arguments[0].Expression).Type)
-                        : Allocators.ResolveObjectAllocator(site, model) is { } allocator ? BackingAt(allocator, site, model) : Backings.None;
-                allocated[type] = (allocated.TryGetValue(type, out var known) ? known : Backings.None) | backing;
+                switch (Allocators.KindOf(allocator))
+                {
+                    case AllocatorKind.Arena:
+                        allocated[type] = (allocated.TryGetValue(type, out var known) ? known : Backings.None) | BackingOf(allocator);
+                        break;
+                    case AllocatorKind.InstancePool:
+                        pooled.Add(type);
+                        break;
+                }
+            }
+
+            foreach (var type in pooled)
+            {
+                var reason = allocated.ContainsKey(type)
+                    ? $"'{type.Name}' is also allocated from an arena, and a class is either pooled (owned, returned when dropped) or an arena class (freed with its arena)"
+                    : ReuseIneligibility(type, keenClasses);
+                if (reason is null)
+                {
+                    _pooledClasses.Add(type);
+                }
+                else
+                {
+                    _notPooledClasses[type] = reason;
+                }
             }
 
             // Each candidate with every class it owns through a field: all of them must be arena classes, or none is.
@@ -377,6 +388,12 @@ internal sealed class OwnershipFacts
                 if (backings == (Backings.Managed | Backings.Native))
                 {
                     _notArenaClasses[candidate] = $"'{candidate.Name}' is allocated from both an Arena and a NativeArena, and a class has one representation: an object or a native struct";
+                    continue;
+                }
+
+                if (pooled.Contains(candidate))
+                {
+                    _notArenaClasses[candidate] = $"'{candidate.Name}' is also allocated from an InstancePool, and a class is either pooled (owned, returned when dropped) or an arena class (freed with its arena)";
                     continue;
                 }
 
@@ -438,17 +455,11 @@ internal sealed class OwnershipFacts
     }
 
     /// <summary>
-    /// Why objects of <paramref name="type"/> can't come from an arena, or null when they can. <paramref name="owned"/> gets
-    /// the <c>.ks</c> classes its fields own, which must be arena classes too.
+    /// Why objects of <paramref name="type"/> can't be handed out again by an arena or a pool (a constructor run on a
+    /// recycled object must be able to reset everything), or null when they can.
     /// </summary>
-    private string? ArenaIneligibility(INamedTypeSymbol type, List<INamedTypeSymbol> keenClasses, bool native, out List<INamedTypeSymbol> owned)
+    private static string? ReuseIneligibility(INamedTypeSymbol type, List<INamedTypeSymbol> keenClasses)
     {
-        owned = [];
-        if (native && type.IsGenericType)
-        {
-            return $"'{type.Name}' is generic, and a native class can't be (yet)";
-        }
-
         if (type.IsAbstract)
         {
             return $"'{type.Name}' is abstract";
@@ -469,11 +480,6 @@ internal sealed class OwnershipFacts
             return $"'{type.Name}' has a primary constructor";
         }
 
-        if (type.GetMembers("Dispose").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 0))
-        {
-            return $"'{type.Name}' has a Dispose method, which an arena would never call";
-        }
-
         foreach (var member in type.GetMembers())
         {
             switch (member)
@@ -483,6 +489,38 @@ internal sealed class OwnershipFacts
                 case IPropertySymbol { IsStatic: false } p when type.GetMembers().OfType<IFieldSymbol>().Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p))
                     && (p.SetMethod is null || p.SetMethod.IsInitOnly):
                     return $"'{type.Name}' has the get-only auto-property '{p.Name}', which a reused object couldn't reset";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Why objects of <paramref name="type"/> can't come from an arena, or null when they can. <paramref name="owned"/> gets
+    /// the <c>.ks</c> classes its fields own, which must be arena classes too.
+    /// </summary>
+    private string? ArenaIneligibility(INamedTypeSymbol type, List<INamedTypeSymbol> keenClasses, bool native, out List<INamedTypeSymbol> owned)
+    {
+        owned = [];
+        if (native && type.IsGenericType)
+        {
+            return $"'{type.Name}' is generic, and a native class can't be (yet)";
+        }
+
+        if (ReuseIneligibility(type, keenClasses) is { } notReusable)
+        {
+            return notReusable;
+        }
+
+        if (type.GetMembers("Dispose").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 0))
+        {
+            return $"'{type.Name}' has a Dispose method, which an arena would never call";
+        }
+
+        foreach (var member in type.GetMembers())
+        {
+            switch (member)
+            {
                 case IFieldSymbol { IsStatic: false, IsConst: false } field:
                     var fieldType = field.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
                         ? nullable.TypeArguments[0]
@@ -765,15 +803,16 @@ internal sealed class OwnershipFacts
             && !(parameter.ContainingSymbol is IMethodSymbol method && HasReleasesFor(method, parameter));
 
     /// <summary>
-    /// Whether <paramref name="method"/> consumes its receiver: Patina's <c>[ConsumesThis]</c> on the method, a method
+    /// Whether <paramref name="method"/> consumes its receiver: Patina's <c>[Consuming]</c> on the method, a method
     /// it overrides, or an interface method it implements (Patina reads the contract the same way).
     /// </summary>
     public static bool IsConsuming(IMethodSymbol? method)
         => method is { IsStatic: false, MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation }
-            && HasReceiverContract(method, "ConsumesThisAttribute");
+            && HasReceiverContract(method, "ConsumingAttribute");
 
-    /// <summary>Whether <paramref name="method"/> carries Patina's <c>[ReturnsThis]</c> itself.</summary>
-    public static bool DeclaresReturnsThis(IMethodSymbol method) => HasPatinaAttribute(method, "ReturnsThisAttribute");
+    /// <summary>Whether <paramref name="method"/> carries Patina's <c>[return: This]</c> itself (on its return value).</summary>
+    public static bool DeclaresReturnsThis(IMethodSymbol method)
+        => method.GetReturnTypeAttributes().Any(a => IsPatina(a.AttributeClass, "ThisAttribute"));
 
     private static bool HasReceiverContract(IMethodSymbol method, string attribute)
     {

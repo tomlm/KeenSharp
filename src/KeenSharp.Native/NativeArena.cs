@@ -6,7 +6,7 @@ using Patina;
 namespace KeenSharp.Native;
 
 /// <summary>
-/// Bump allocation in native memory: values that die together (a request, a frame, a parse) come from one arena and
+/// The native arena: values and objects that die together (a request, a frame, a parse, a tree) come from one arena and
 /// are freed all at once by <see cref="Reset"/> or <see cref="Dispose"/>. Nothing it does touches the GC heap.
 /// </summary>
 /// <remarks>
@@ -29,9 +29,14 @@ namespace KeenSharp.Native;
 /// As an <see cref="IAllocator"/> it hands out raw blocks at any power-of-two alignment, and
 /// <see cref="Free"/> does nothing: blocks go back at <see cref="Reset"/> or <see cref="Dispose"/>.
 /// </para>
+/// <para>
+/// As an <see cref="IArena"/> it is interchangeable with KeenSharp.Core's managed <see cref="Arena"/> in generic Keen#
+/// code: a <c>.ks</c> class allocated from it is an unmanaged struct in native memory, from <see cref="New{T}"/> (through
+/// <see cref="Allocator.NewObject{T, TArena}"/>). It doesn't hand out managed objects (<see cref="NewObject{T}"/> throws).
+/// </para>
 /// </remarks>
 [Owned]
-public unsafe struct NativeArena : IAllocator, IDisposable
+public unsafe struct NativeArena : IArena, IAllocator, IDisposable
 {
     /// <summary>The default size of the first chunk: 64 KiB.</summary>
     public const int DefaultChunkSize = 64 * 1024;
@@ -79,6 +84,7 @@ public unsafe struct NativeArena : IAllocator, IDisposable
     public readonly long Reserved => _state == null ? 0 : (long)_state->Reserved;
 
     /// <summary>Allocates one <typeparamref name="T"/>, zeroed, and returns a reference to it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly ref T New<T>()
         where T : unmanaged
         => ref *(T*)Bump((nuint)sizeof(T), Allocator.AlignOf<T>());
@@ -175,7 +181,7 @@ public unsafe struct NativeArena : IAllocator, IDisposable
     /// <summary>
     /// The arena's current generation, which every <see cref="Reset"/>, <see cref="Trim"/> and <see cref="Dispose"/> moves
     /// on: what the debug-build check on native classes compares against (<see cref="ArenaGeneration"/>, in a header
-    /// word before each struct; <see cref="Allocator.NewWithGeneration{T, TAlloc}"/>).
+    /// word after each struct; <see cref="Allocator.NewObjectWithGeneration{T, TArena}"/>).
     /// </summary>
     /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     public readonly ArenaGeneration Generation
@@ -186,6 +192,17 @@ public unsafe struct NativeArena : IAllocator, IDisposable
             return ArenaGenerations.Of(ref _state->GenerationSlot);
         }
     }
+
+    /// <summary>
+    /// Not supported: a native arena holds unmanaged values only, and a <c>.ks</c> class allocated from it is a struct in
+    /// native memory (<see cref="Allocator.NewObject{T, TArena}"/>), not a managed object. Use KeenSharp.Core's
+    /// <see cref="Arena"/> for managed objects.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    [return: RegionOf]
+    public readonly T NewObject<T>()
+        where T : class, IArenaObject<T>
+        => throw new NotSupportedException($"A NativeArena doesn't hold managed objects: '{typeof(T).Name}' needs KeenSharp's managed Arena.");
 
     /// <summary>Always false: an arena frees everything at once, never one block.</summary>
     public readonly bool FreesIndividually => false;

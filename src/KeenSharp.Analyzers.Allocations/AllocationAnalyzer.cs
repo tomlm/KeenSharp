@@ -47,7 +47,7 @@ public sealed class AllocationAnalysis
 
     /// <summary>
     /// The calls into recognized allocators and pools in [AllocationFree] code (<c>Pool&lt;T&gt;</c>, <c>Arena</c>,
-    /// <c>ObjectArena&lt;T&gt;</c>, <c>ArrayPool&lt;T&gt;</c>, KeenSharp.Native, ...): allowed, and counted so they stay visible.
+    /// <c>InstancePool&lt;T&gt;</c>, <c>ArrayPool&lt;T&gt;</c>, KeenSharp.Native, ...): allowed, and counted so they stay visible.
     /// </summary>
     public int PoolCalls { get; }
 
@@ -191,7 +191,7 @@ public static class AllocationAnalyzer
     private sealed class BodyChecker(MethodDefinition method, List<Violation> violations)
     {
         /// <summary>Where memory should come from instead.</summary>
-        private const string Backing = "an allocator or pool (KeenSharp's Arena, Pool<T>, ObjectArena<T>, NativeArena, ArrayPool<T>)";
+        private const string Backing = "an allocator or pool (KeenSharp's Arena, Pool<T>, InstancePool<T>, NativeArena, ArrayPool<T>)";
 
         /// <summary>How to leave the code out of the check instead.</summary>
         private const string OptOut = "or leave the member unmarked ([AllocationFree(false)] under a marked type or assembly)";

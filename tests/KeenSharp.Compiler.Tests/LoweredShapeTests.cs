@@ -175,8 +175,8 @@ public class LoweredShapeTests
 
         public class Screen
         {
-            using new Pool<int>(capacity: 4, slotLength: 8);
-            using Pool<byte> bytes = new(capacity: 4, slotLength: 64);
+            private Pool<int> ints = new(capacity: 4, slotLength: 8);
+            Pool<byte> bytes = new(capacity: 4, slotLength: 64);
             private Line[] _lines;
             private Res _first;
             private int[] _counts;
@@ -184,7 +184,7 @@ public class LoweredShapeTests
             public Screen(int n)
             {
                 _lines = new Line[n];
-                _counts = new int[n];
+                _counts = new(ints) int[n];
                 _first = new Res();
             }
 
@@ -215,25 +215,25 @@ public class LoweredShapeTests
     [InlineData("[global::Patina.Owns] private global::KeenSharp.OwnerArray<Line> _lines;")]
     [InlineData("[global::Patina.Owns] private global::KeenSharp.OwnedArray<int> _counts;")]
     [InlineData("public global::KeenSharp.OwnedArray<byte> Copy(in global::KeenSharp.OwnedArray<byte> source)")]
-    // Rule 7: allocator fields, owned, after the other fields in Dispose.
-    [InlineData("[global::Patina.Owns] Pool<int> __keenAlloc0 = new Pool<int>(capacity: 4, slotLength: 8);")]
+    // Rule 7: allocator fields are ordinary owned fields, dropped after the other fields in Dispose.
+    [InlineData("[global::Patina.Owns] private Pool<int> ints = new(capacity: 4, slotLength: 8);")]
     [InlineData("[global::Patina.Owns] Pool<byte> bytes = new(capacity: 4, slotLength: 64);")]
-    // Rule 8: new T[n] by scope: the class allocator serving int[], the default for Line[], an explicit one.
+    // Rule 8: plain new T[n] is a GC array; new(x) T[n] comes from the pool x.
     [InlineData("global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.New(n));")]
-    [InlineData("global::KeenSharp.Drop.Replace(ref _counts, new global::KeenSharp.OwnedArray<int>(this.__keenAlloc0.New(n)));")]
+    [InlineData("global::KeenSharp.Drop.Replace(ref _counts, new global::KeenSharp.OwnedArray<int>(ints.New(n)));")]
     [InlineData("var copy = new global::KeenSharp.OwnedArray<byte>(bytes.New(source.Length));")]
-    [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, new global::KeenSharp.OwnedArray<byte>(this.bytes.New(n)));")]
+    [InlineData("global::KeenSharp.Drop.Replace(ref _lines[i].Cells, global::KeenSharp.OwnedArray<byte>.New(n));")]
     // Rule 4 for ref-returning calls and elements, and take of a ref-returning call.
     [InlineData("global::KeenSharp.Drop.Replace(ref At(0), global::Patina.Own.Take(ref At(1)));")]
-    // Rule 10: a method that returns 'this' is [ReturnsThis].
-    [InlineData("[global::Patina.ReturnsThis] public Screen Done() => this;")]
+    // Rule 10: a method that returns 'this' is [return: This].
+    [InlineData("[return: global::Patina.This] public Screen Done() => this;")]
     public void Phase2_Lowered_Code_Contains(string fragment)
         => Assert.Contains(fragment, Lowered2);
 
     [Fact]
     public void Allocators_Drop_After_The_Owned_Fields()
     {
-        var order = new[] { "Take(ref this._counts)", "Take(ref this._first!)", "Take(ref this._lines)", "Take(ref this.bytes)", "Take(ref this.__keenAlloc0)" }
+        var order = new[] { "Take(ref this._counts)", "Take(ref this._first!)", "Take(ref this._lines)", "Take(ref this.bytes)", "Take(ref this.ints)" }
             .Select(f => Lowered2.IndexOf(f, StringComparison.Ordinal))
             .ToArray();
         Assert.True(order.All(i => i >= 0), Lowered2);
@@ -248,7 +248,7 @@ public class LoweredShapeTests
     }
 
     [Fact]
-    public void Block_Allocators_Lose_Using_And_Drop_Last()
+    public void An_Allocator_Local_Is_An_Owned_Local_That_Drops_After_What_Came_From_It()
     {
         var lowered = Keen.LowerText("""
             using KeenSharp;
@@ -256,16 +256,17 @@ public class LoweredShapeTests
             {
                 public static int M()
                 {
-                    using new Pool<int>(capacity: 2, slotLength: 4);
-                    var a = new int[4];
-                    return a.Length;
+                    var pool = new Pool<int>(capacity: 2, slotLength: 4);
+                    var a = new(pool) int[4];
+                    var b = new int[4];
+                    return a.Length + b.Length;
                 }
             }
             """);
-        Assert.Contains("var __keenAlloc0 = new Pool<int>(capacity: 2, slotLength: 4);", lowered);
-        Assert.DoesNotContain("using var", lowered);
-        Assert.Contains("var a = new global::KeenSharp.OwnedArray<int>(__keenAlloc0.New(4));", lowered);
-        Assert.True(lowered.IndexOf("a.Dispose();", StringComparison.Ordinal) < lowered.IndexOf("__keenAlloc0.Dispose();", StringComparison.Ordinal), lowered);
+        Assert.Contains("var pool = new Pool<int>(capacity: 2, slotLength: 4);", lowered);
+        Assert.Contains("var a = new global::KeenSharp.OwnedArray<int>(pool.New(4));", lowered);
+        Assert.Contains("var b = global::KeenSharp.OwnedArray<int>.New(4);", lowered);
+        Assert.True(lowered.IndexOf("a.Dispose();", StringComparison.Ordinal) < lowered.IndexOf("pool.Dispose();", StringComparison.Ordinal), lowered);
     }
 
     [Fact]
@@ -276,13 +277,13 @@ public class LoweredShapeTests
 
             public class B
             {
-                [ConsumesThis] public int Build() => 1;
+                [Consuming] public int Build() => 1;
             }
             """);
-        Assert.Contains("[ConsumesThis] public int Build()", lowered);
+        Assert.Contains("[Consuming] public int Build()", lowered);
         Assert.Contains("return 1;", lowered);
         Assert.Contains("this.Dispose();", lowered);
-        Assert.DoesNotContain("ReturnsThis", lowered);
+        Assert.DoesNotContain("Patina.This]", lowered);
     }
 
     [Fact]
@@ -291,15 +292,15 @@ public class LoweredShapeTests
         var lowered = Keen.LowerText("""
             public class B
             {
-                [Patina.ConsumesThis] public B Self() => this;
-                [Patina.ConsumesThis] public int Finish() { return Done(); }
-                [Patina.ConsumesThis] public int Done() => 1;
+                [Patina.Consuming] public B Self() => this;
+                [Patina.Consuming] public int Finish() { return Done(); }
+                [Patina.Consuming] public int Done() => 1;
             }
             """);
-        Assert.Contains("[Patina.ConsumesThis] public B Self() => this;", lowered);
-        Assert.Contains("[Patina.ConsumesThis] public int Finish() { return Done(); }", lowered);
+        Assert.Contains("[Patina.Consuming] public B Self() => this;", lowered);
+        Assert.Contains("[Patina.Consuming] public int Finish() { return Done(); }", lowered);
         Assert.Single(lowered.Split("this.Dispose();")[1..]);   // Done's own drop only
-        Assert.DoesNotContain("ReturnsThis", lowered);           // never with [ConsumesThis] (PAT031)
+        Assert.DoesNotContain("Patina.This]", lowered);           // never with [Consuming] (PAT031)
     }
 
     [Fact]
@@ -308,7 +309,7 @@ public class LoweredShapeTests
         var lowered = Keen.LowerText("""
             public class B
             {
-                [Patina.ConsumesThis] public int Build() => 1;
+                [Patina.Consuming] public int Build() => 1;
             }
 
             public static class S
@@ -332,7 +333,7 @@ public class LoweredShapeTests
 
         public interface IStep
         {
-            [ReturnsThis] IStep Step();
+            [return: This] IStep Step();
         }
 
         public abstract class Base
@@ -370,9 +371,9 @@ public class LoweredShapeTests
 
             public override Base Abstract() => this;
 
-            [ReturnsThis] public B Written() => this;
+            [return: This] public B Written() => this;
 
-            [Patina.ReturnsThis] public B WrittenQualified() { return this; }
+            [return: Patina.This] public B WrittenQualified() { return this; }
 
             public B Other() => new B();
 
@@ -403,13 +404,13 @@ public class LoweredShapeTests
 
     private static readonly string ReturnsThisLowered = Keen.LowerText(ReturnsThisTypes);
 
-    /// <summary>A non-abstract instance method of a .ks class whose every return is 'this' gets [ReturnsThis].</summary>
+    /// <summary>A non-abstract instance method of a .ks class whose every return is 'this' gets [return: This].</summary>
     [Theory]
-    [InlineData("[global::Patina.ReturnsThis] public B Arrow() => this;")]
-    [InlineData("    /// <summary>Every return is 'this'; throwing is fine.</summary>\n    [global::Patina.ReturnsThis] public B Block(int n)")]
-    [InlineData("[global::Patina.ReturnsThis] public IStep Step() => this;")]
-    [InlineData("[global::Patina.ReturnsThis] public object AsObject() => this;")]
-    [InlineData("[global::Patina.ReturnsThis] public override Base Abstract() => this;")]
+    [InlineData("[return: global::Patina.This] public B Arrow() => this;")]
+    [InlineData("    /// <summary>Every return is 'this'; throwing is fine.</summary>\n    [return: global::Patina.This] public B Block(int n)")]
+    [InlineData("[return: global::Patina.This] public IStep Step() => this;")]
+    [InlineData("[return: global::Patina.This] public object AsObject() => this;")]
+    [InlineData("[return: global::Patina.This] public override Base Abstract() => this;")]
     public void ReturnsThis_Is_Inferred(string fragment)
         => Assert.Contains(fragment, ReturnsThisLowered.Replace("\r\n", "\n"));
 
@@ -422,7 +423,7 @@ public class LoweredShapeTests
     [InlineData("public string Name => \"b\";")]
     [InlineData("public void Nothing() { }")]
     [InlineData("public abstract Base Abstract();")]
-    [InlineData("[ReturnsThis] IStep Step();")]
+    [InlineData("[return: This] IStep Step();")]
     [InlineData("public S Copy() => this;")]
     public void ReturnsThis_Is_Not_Inferred(string declaration)
     {
@@ -431,10 +432,10 @@ public class LoweredShapeTests
         Assert.Equal(declaration, line.Trim());
     }
 
-    /// <summary>Where the user wrote [ReturnsThis] (either spelling), the compiler doesn't add a second one.</summary>
+    /// <summary>Where the user wrote [return: This] (either spelling), the compiler doesn't add a second one.</summary>
     [Theory]
-    [InlineData("[ReturnsThis] public B Written() => this;")]
-    [InlineData("[Patina.ReturnsThis] public B WrittenQualified() { return this; }")]
+    [InlineData("[return: This] public B Written() => this;")]
+    [InlineData("[return: Patina.This] public B WrittenQualified() { return this; }")]
     public void ReturnsThis_Already_Written_Is_Not_Repeated(string declaration)
     {
         var lines = ReturnsThisLowered.Replace("\r\n", "\n").Split('\n');

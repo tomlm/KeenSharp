@@ -1,11 +1,11 @@
-// binary-trees with managed Arena/ObjectArena backing: binarytrees.ks, lowered by hand as the Keen# compiler should
-// lower it with the managed backing. Comments name the Keen# construct each piece comes from.
+// binary-trees with the managed Arena: binarytrees.ks, lowered by hand as the Keen# compiler should lower it with the
+// managed backing. Comments name the Keen# construct each piece comes from.
 //
-// How it allocates: `using new Arena()` serving an owned class lowers to KeenSharp.Core's ObjectArena<TreeNode>
-// (the managed Arena serves only unmanaged values; a class needs a typed object arena). `new TreeNode(l, r)` lowers
-// to arena.New() plus the constructor body run on the recycled object. The block-scoped arena inside the worker's
-// loop is hoisted to one arena per worker, with the block's end lowered to Reset(): every tree after the first of
-// the largest size reuses the same objects, so the steady state makes no GC allocations.
+// How it allocates: `new(a) TreeNode(l, r)` from KeenSharp.Core's Arena lowers to a.NewObject<TreeNode>() plus the
+// constructor body run on the recycled object (the arena keeps a list of reusable objects per class beside its byte
+// chunks). The arena declared inside the worker's loop body is hoisted to one arena per worker, with the end of the
+// body lowered to Reset(): every tree after the first of the largest size reuses the same objects, so the steady
+// state makes no GC allocations.
 
 using System;
 using System.IO;
@@ -18,10 +18,14 @@ namespace BinaryTrees.PooledGC;
 /// Lowered from <c>class TreeNode</c>. Every node it allocates comes from an arena, whose drop is a no-op (the arena
 /// releases in bulk), so the compiler writes no Dispose and the class is not IDisposable.
 /// </summary>
-internal sealed class TreeNode
+internal sealed class TreeNode : IArenaObject<TreeNode>
 {
     private TreeNode? _left;
     private TreeNode? _right;
+
+    /// <summary>A blank node for the arena to hold: called only while the arena grows to the largest tree.</summary>
+    [AllocationFree(false)]
+    public static TreeNode CreateForArena() => new();
 
     /// <summary>The constructor body, run on the object the arena hands out: it assigns every field.</summary>
     internal TreeNode Init(TreeNode? left, TreeNode? right)
@@ -34,19 +38,20 @@ internal sealed class TreeNode
     internal int ItemCheck() => _left is null ? 1 : 1 + _left.ItemCheck() + _right!.ItemCheck();
 
     /// <summary>
-    /// <c>BottomUpTree(int depth) uses allocator</c>: the caller's arena arrives as a hidden <c>ref</c> parameter.
-    /// The arguments are evaluated before the node is taken, as <c>new TreeNode(a, b)</c> evaluates them first.
+    /// <c>BottomUpTree&lt;TArena&gt;(ref TArena a, int depth)</c>, with the concrete arena: the caller's arena arrives as a
+    /// <c>ref</c> parameter. The arguments are evaluated before the node is taken, as <c>new(a) TreeNode(l, r)</c>
+    /// evaluates them first.
     /// </summary>
-    internal static TreeNode BottomUpTree(ref ObjectArena<TreeNode> alloc, int depth)
+    internal static TreeNode BottomUpTree(ref Arena alloc, int depth)
     {
         if (depth > 0)
         {
             var left = BottomUpTree(ref alloc, depth - 1);
             var right = BottomUpTree(ref alloc, depth - 1);
-            return alloc.New().Init(left, right);
+            return alloc.NewObject<TreeNode>().Init(left, right);
         }
 
-        return alloc.New().Init(null, null);
+        return alloc.NewObject<TreeNode>().Init(null, null);
     }
 }
 
@@ -69,8 +74,8 @@ public static class Program
 
         BenchHost.WriteLine(output, BenchHost.Stretch(maxDepth + 1, StretchCheck(maxDepth + 1)));
 
-        // `using new Arena();` at Main's scope: the long-lived tree's nodes, released when Main returns.
-        var longLivedArena = new ObjectArena<TreeNode>();
+        // `var longLived = new Arena();` at Run's scope: the long-lived tree's nodes, released when Run returns.
+        var longLivedArena = new Arena();
         try
         {
             var longLivedTree = BuildLongLived(ref longLivedArena, maxDepth);
@@ -105,10 +110,10 @@ public static class Program
         }
     }
 
-    /// <summary><c>{ using new Arena(); stretchCheck = TreeNode.BottomUpTree(depth).ItemCheck(); }</c></summary>
+    /// <summary><c>{ var stretch = new Arena(); stretchCheck = TreeNode.BottomUpTree(ref stretch, depth).ItemCheck(); }</c></summary>
     internal static int StretchCheck(int depth)
     {
-        var arena = new ObjectArena<TreeNode>();
+        var arena = new Arena();
         try
         {
             return TreeNode.BottomUpTree(ref arena, depth).ItemCheck();
@@ -120,16 +125,16 @@ public static class Program
     }
 
     /// <summary>The long-lived tree, from the arena Main owns.</summary>
-    internal static TreeNode BuildLongLived(ref ObjectArena<TreeNode> arena, int depth)
+    internal static TreeNode BuildLongLived(ref Arena arena, int depth)
         => TreeNode.BottomUpTree(ref arena, depth);
 
     /// <summary>
     /// One worker's trees: every <paramref name="workers"/>-th tree of every depth. The loop body's
-    /// <c>using new Arena();</c> is hoisted to one arena for the worker, reset where the block ends.
+    /// <c>var arena = new Arena();</c> is hoisted to one arena for the worker, reset where the body ends.
     /// </summary>
     internal static void Worker(int worker, int workers, int maxDepth, Span<int> checks)
     {
-        var arena = new ObjectArena<TreeNode>();
+        var arena = new Arena();
         try
         {
             for (int depth = MinDepth, d = 0; depth <= maxDepth; depth += 2, d++)

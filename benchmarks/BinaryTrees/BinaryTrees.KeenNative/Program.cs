@@ -1,5 +1,5 @@
 // The backing switch: in this project `Arena` is KeenSharp.Native's NativeArena, so binarytrees.ks's
-// `using new Arena()` is `using new NativeArena()`. An alias wins over the KeenSharp.Arena the .ks file imports.
+// `new Arena()` is `new NativeArena()`. An alias wins over the KeenSharp.Arena the .ks file imports.
 global using Arena = KeenSharp.Native.NativeArena;
 
 using System.Runtime.CompilerServices;

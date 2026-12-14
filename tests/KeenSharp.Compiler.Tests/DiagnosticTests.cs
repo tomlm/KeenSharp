@@ -172,16 +172,17 @@ public class DiagnosticTests
                 public static int M(Pool<int> pool)
                 {
                     var a = new int[4];
-                    using new Pool<int>(capacity: 1, slotLength: 4);
+                    var mine = new Pool<int>(capacity: 1, slotLength: 4);
                     var b = new int[4];
                     var c = new(pool) int[2];
-                    return a.Length + b.Length + c.Length;
+                    var d = new(mine) int[2];
+                    return a.Length + b.Length + c.Length + d.Length;
                 }
             }
             """));
 
     /// <summary>
-    /// KEEN004 is retired: a <c>[ConsumesThis]</c> call needs no <c>move</c> on its receiver (Patina moves it), and
+    /// KEEN004 is retired: a <c>[Consuming]</c> call needs no <c>move</c> on its receiver (Patina moves it), and
     /// <c>(move c).Build()</c> still compiles. All three forms are quiet under Patina.
     /// </summary>
     [Fact]
@@ -190,7 +191,7 @@ public class DiagnosticTests
         var code = """
             public class Builder
             {
-                [Patina.ConsumesThis] public int Build() => 1;
+                [Patina.Consuming] public int Build() => 1;
             }
 
             public static class T
@@ -209,7 +210,7 @@ public class DiagnosticTests
     }
 
     [Fact]
-    public void Move_This_In_A_Declaration_Is_KEEN001_Pointing_At_ConsumesThis()
+    public void Move_This_In_A_Declaration_Is_KEEN001_Pointing_At_Consuming()
     {
         var code = """
             public class Builder
@@ -219,49 +220,86 @@ public class DiagnosticTests
             """;
         Assert.Equal([At("KEEN001", code, "Build(move this)", "move this")], KeenErrors(code));
         var message = Keen.Lower(Types + code).Diagnostics.Single().GetMessage();
-        Assert.Equal("'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R Build()' (with 'using Patina;').", message);
+        Assert.Equal("'move this' was replaced by the [Consuming] attribute: write '[Consuming] public R Build()' (with 'using Patina;').", message);
     }
 
+    /// <summary>
+    /// KEEN005 (two allocators serving one type) is retired: allocations name their allocator, so two pools of one type
+    /// in a scope are just two locals or fields.
+    /// </summary>
     [Fact]
-    public void KEEN005_Two_Unnamed_Allocators_For_One_Type()
+    public void Two_Allocators_Of_One_Type_Are_Not_An_Error()
+        => Assert.Empty(KeenErrors("""
+            public class C
+            {
+                Pool<int> small = new(capacity: 1, slotLength: 4);
+                Pool<int> large = new(capacity: 1, slotLength: 64);
+
+                public int M()
+                {
+                    var a = new(large) int[64];
+                    var b = new(small) int[4];
+                    var c = new int[4];
+                    return a.Length + b.Length + c.Length;
+                }
+            }
+            """));
+
+    [Fact]
+    public void KEEN011_Using_New_Was_Removed_At_Block_And_Class_Scope()
     {
         var code = """
             public class C
             {
                 using new Pool<int>(capacity: 1);
                 using Pool<int> named = new(capacity: 2);
-                using new Pool<byte>(capacity: 1);
 
                 public void M()
                 {
-                    using new Pool<long>(capacity: 1);
-                    using new Pool<long>(capacity: 2);
+                    using new Arena();
                 }
             }
             """;
         Assert.Equal(
-            [At("KEEN005", code, "named", "named"), At("KEEN005", code, "Pool<long>(capacity: 2)", "using")],
+            [At("KEEN011", code, "using new Pool<int>(capacity: 1);", "using"), At("KEEN011", code, "using Pool<int> named", "using"), At("KEEN011", code, "using new Arena();", "using")],
             KeenErrors(code));
+        var messages = Keen.Lower(Types + code).Diagnostics.Select(d => d.GetMessage()).ToList();
+        Assert.Contains("Declare the allocator as a field, 'private Pool<int> alloc = new(...);', and write 'new(alloc) T(...)' or 'new(alloc) T[n]' at each allocation from it.", messages[0]);
+        Assert.Contains("Declare the allocator as a local, 'var alloc = new Arena(...);'", messages[2]);
     }
 
     [Fact]
-    public void KEEN005_Two_Named_Allocators_Make_A_Plain_New_Ambiguous()
+    public void KEEN012_Uses_Allocator_Was_Removed()
     {
         var code = """
-            public class C
+            public class Node
             {
-                using Pool<int> small = new(capacity: 1, slotLength: 4);
-                using Pool<int> large = new(capacity: 1, slotLength: 64);
+                public static Node Make() uses allocator => new Node();
+            }
+            """;
+        Assert.Equal([At("KEEN012", code, "uses allocator", "uses")], KeenErrors(code));
+        Assert.Contains("'Make<TArena>(ref TArena arena, ...) where TArena : struct, IArena'", Keen.Lower(Types + code).Diagnostics.Single().GetMessage());
+    }
 
-                public int M()
+    [Fact]
+    public void New_From_Something_That_Is_Not_An_Allocator_Is_KEEN001()
+    {
+        var code = """
+            public class Node
+            {
+            }
+
+            public static class T
+            {
+                public static int M(int notAPool)
                 {
-                    var a = new(large) int[64];
-                    var b = new int[4];
-                    return a.Length + b.Length;
+                    var a = new(notAPool) int[4];
+                    var n = new(notAPool) Node();
+                    return a.Length;
                 }
             }
             """;
-        Assert.Equal([At("KEEN005", code, "new int[4]", "new")], KeenErrors(code));
+        Assert.Equal([At("KEEN001", code, "new(notAPool) int[4]", "new"), At("KEEN001", code, "new(notAPool) Node()", "new")], KeenErrors(code));
     }
 
     [Fact]
@@ -404,7 +442,7 @@ public class DiagnosticTests
         => Assert.Equal([$"PAT002 Test.ks:{First + 12}"], await PatinaAsync("""
             public class Builder
             {
-                [Patina.ConsumesThis] public Res Build() => new Res();
+                [Patina.Consuming] public Res Build() => new Res();
                 public int Count => 1;
             }
 
@@ -419,13 +457,13 @@ public class DiagnosticTests
             }
             """));
 
-    /// <summary>An <c>in</c> parameter is a borrow: calling a <c>[ConsumesThis]</c> method on it is PAT028.</summary>
+    /// <summary>An <c>in</c> parameter is a borrow: calling a <c>[Consuming]</c> method on it is PAT028.</summary>
     [Fact]
     public async Task A_Consuming_Call_On_An_In_Parameter_Is_PAT028()
         => Assert.Equal([$"PAT028 Test.ks:{First + 8}"], await PatinaAsync("""
             public class Builder
             {
-                [Patina.ConsumesThis] public int Build() => 1;
+                [Patina.Consuming] public int Build() => 1;
             }
 
             public static class T
@@ -436,7 +474,7 @@ public class DiagnosticTests
             """));
 
     /// <summary>
-    /// A fluent chain on a temporary is clean: the steps return 'this' (inferred [ReturnsThis]), so the temporary's
+    /// A fluent chain on a temporary is clean: the steps return 'this' (inferred [return: This]), so the temporary's
     /// ownership flows through them into the consuming call. The same steps on a variable are borrows of it.
     /// </summary>
     [Fact]
@@ -446,7 +484,7 @@ public class DiagnosticTests
             {
                 private int _n;
                 public Builder Step() { _n++; return this; }
-                [Patina.ConsumesThis] public int Build() => _n;
+                [Patina.Consuming] public int Build() => _n;
             }
 
             public static class T
@@ -596,17 +634,17 @@ public class DiagnosticTests
 
             public class Grid
             {
-                using new Pool<int>(capacity: 8, slotLength: 16);
+                private Pool<int> _pool = new(capacity: 8, slotLength: 16);
                 private Line[] _lines;
 
                 [AllocationFree(false)]
                 public Grid() { _lines = new Line[4]; }
 
-                public void Fill(int i, int n) => _lines[i].Cells = new int[n];
+                public void Fill(int i, int n) => _lines[i].Cells = new(_pool) int[n];
 
                 public int Sum(int n)
                 {
-                    var scratch = new int[n];
+                    var scratch = new(_pool) int[n];
                     var total = 0;
                     for (var i = 0; i < n; i++)
                         total += scratch[i] + i;

@@ -12,8 +12,9 @@ namespace KeenSharp.Compiler;
 /// <see cref="OwnershipFacts.IsNativeClass"/>) becomes design.md's "struct handle over native memory".
 /// <list type="bullet">
 ///   <item><c>class C</c> becomes <c>unsafe struct C</c>. Its constructors become <c>__KeenInit</c> instance methods,
-///   and <c>__KeenNew(ref alloc, args)</c> takes a zeroed block from the allocator
-///   (<c>KeenSharp.Native.Allocator.New&lt;C, TAlloc&gt;</c>) and runs the constructor body on it.</item>
+///   and <c>__KeenNew(ref arena, args)</c> takes a zeroed struct from the arena
+///   (<c>KeenSharp.Native.Allocator.NewObject&lt;C, TArena&gt;</c>, through <c>IArena.New&lt;C&gt;()</c>) and runs the
+///   constructor body on it.</item>
 ///   <item>A reference to <c>C</c> becomes a <c>C*</c> handle: every type written <c>C</c> or <c>C?</c> in <c>.ks</c> code,
 ///   member access on a handle (<c>p.M()</c> becomes <c>p-&gt;M()</c>), <c>p is null</c> (<c>p == null</c>), <c>p!</c>
 ///   (<c>p</c>), and <c>this</c> used as a value inside <c>C</c> (a pointer to the struct).</item>
@@ -59,7 +60,7 @@ internal sealed partial class Lowerer
 
         if (_arenaChecks)
         {
-            // The debug check: each struct follows a header with its arena's generation (Allocator.NewWithGeneration).
+            // The debug check: each struct is followed by its arena's generation (Allocator.NewObjectWithGeneration).
             var full = FullName(symbol);
             var nl = _newLine;
             members.Add(MapTo(ParseMemberDeclaration(
@@ -168,14 +169,14 @@ internal sealed partial class Lowerer
 
         yield return ParseMemberDeclaration(
             nl +
-            indent + "/// <summary><c>new " + type.Name + "(...)</c> from a native allocator (written by the Keen# compiler): a zeroed block from <paramref name=\"" + Allocators.HiddenParameter + "\"/>, then the constructor body.</summary>" + nl +
+            indent + "/// <summary><c>new(arena) " + type.Name + "(...)</c> (written by the Keen# compiler): a zeroed struct from <paramref name=\"" + Allocators.AllocatorParameter + "\"/>, then the constructor body.</summary>" + nl +
             indent + "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]" + nl +
             indent + "[" + RegionOfAllocator + "]" + nl +
-            indent + access + " static " + full + "* " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
+            indent + access + " static " + full + "* " + NewName + "<" + Allocators.AllocatorTypeParameter + ">(ref " + Allocators.AllocatorTypeParameter + " " + Allocators.AllocatorParameter
                 + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
-            indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.NativeAllocatorInterface + nl +
+            indent + "    where " + Allocators.AllocatorTypeParameter + " : struct, " + Allocators.ArenaInterface + nl +
             indent + "{" + nl +
-            indent + "    var __keenThis = global::KeenSharp.Native.Allocator." + (_arenaChecks ? "NewWithGeneration" : "New") + "<" + full + ", " + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenParameter + ");" + nl +
+            indent + "    var __keenThis = global::KeenSharp.Native.Allocator." + (_arenaChecks ? "NewObjectWithGeneration" : "NewObject") + "<" + full + ", " + Allocators.AllocatorTypeParameter + ">(ref " + Allocators.AllocatorParameter + ");" + nl +
             indent + "    __keenThis->" + InitName + "(" + string.Join(", ", arguments) + ");" + nl +
             indent + "    return __keenThis;" + nl +
             indent + "}" + nl)!;

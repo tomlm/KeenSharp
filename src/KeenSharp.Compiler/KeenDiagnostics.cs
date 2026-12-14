@@ -26,15 +26,12 @@ public static class KeenDiagnostics
     // language no longer has allocation levels. The ID is not reused.
 
     // KEEN004 is retired: it required 'move' on the receiver of a consuming method ('move this'). Consuming methods are
-    // Patina's [ConsumesThis] now, and the call site needs no 'move': Patina moves the receiver, and reports a borrowed
+    // Patina's [Consuming] now, and the call site needs no 'move': Patina moves the receiver, and reports a borrowed
     // one (PAT028). The ID is not reused.
 
-    /// <summary>
-    /// KEEN005: two allocators serve the same type in one scope and one of them is unnamed (it could never be selected),
-    /// or two named ones both could serve a plain <c>new</c>.
-    /// </summary>
-    public static readonly DiagnosticDescriptor KEEN005_AmbiguousAllocator = new(
-        "KEEN005", "Two allocators serve the same type", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+    // KEEN005 is retired: it reported two allocators serving the same type in one scope ('using new' routing, named and
+    // unnamed allocators). Every allocation names its allocator now ('new(x)'), so nothing can be ambiguous. The ID is
+    // not reused.
 
     /// <summary>
     /// KEEN006: an owned local or parameter handed to a new owner (an owning parameter, an owned field) without
@@ -54,18 +51,29 @@ public static class KeenDiagnostics
     public static readonly DiagnosticDescriptor KEEN008_RedundantUsing = new(
         "KEEN008", "'using' is redundant on an owned value", "{0}", Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 
-    /// <summary>
-    /// KEEN009: a call to a <c>uses allocator</c> method where no allocator serving objects is in scope: no block
-    /// allocator before it, no caller's allocator (the calling method isn't <c>uses allocator</c>), no class allocator.
-    /// </summary>
-    public static readonly DiagnosticDescriptor KEEN009_NoAllocator = new(
-        "KEEN009", "No allocator for a 'uses allocator' call", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+    // KEEN009 is retired: it reported a call to a 'uses allocator' method with no allocator in scope. 'uses allocator'
+    // was removed (KEEN012): a method that allocates takes its allocator as an ordinary parameter. The ID is not reused.
 
     /// <summary>
-    /// KEEN010: <c>new C(...)</c> from an arena, where the owned class <c>C</c> can't be an arena class: its drop does
+    /// KEEN010: <c>new(arena) C(...)</c>, where the owned class <c>C</c> can't be an arena class: its drop does
     /// something (it owns a resource, an allocator or an owned array, or has a <c>Dispose</c>), which an arena would never
     /// run, or its objects can't be reused (a base or derived class, a get-only auto-property).
     /// </summary>
     public static readonly DiagnosticDescriptor KEEN010_NotArenaClass = new(
-        "KEEN010", "This class can't be allocated from an arena", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+        "KEEN010", "This class can't be allocated from that allocator", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>
+    /// KEEN011: <c>using new A(...);</c> (block- or class-scoped allocation routing) or <c>using A name ...;</c> in a type
+    /// body. Both were removed: an allocator is an ordinary owned local or field, and each allocation names it with
+    /// <c>new(x)</c>. The message gives the replacement.
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN011_UsingNewRemoved = new(
+        "KEEN011", "'using new' was removed", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>
+    /// KEEN012: <c>uses allocator</c>, which was removed: a method that allocates takes its allocator as an ordinary generic
+    /// <c>ref</c> parameter. The message gives the replacement.
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN012_UsesAllocatorRemoved = new(
+        "KEEN012", "'uses allocator' was removed", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 }

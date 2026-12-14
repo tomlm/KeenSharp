@@ -87,7 +87,7 @@ public sealed class StaleArenaObjectException : InvalidOperationException
     public StaleArenaObjectException(string typeName, int allocatedIn, int? current)
         : base($"This {typeName} came from an arena that has been reset or disposed since"
             + (current is { } now ? $": it was allocated in generation {allocatedIn}, and the arena is at generation {now}. " : " (its memory has been overwritten). ")
-            + "An arena object can't be used after its arena's block ends or the arena is reset; copy what must live longer to the heap with new(heap).")
+            + "An arena object can't be used after its arena drops or is reset; copy what must live longer to the heap (a plain 'new').")
     {
         TypeName = typeName;
     }

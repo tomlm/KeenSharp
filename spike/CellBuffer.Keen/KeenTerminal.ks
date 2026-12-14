@@ -3,8 +3,8 @@
 // The logic is line for line the same. What is gone: every Dispose call, returning the ring to ArrayPool, the
 // Own.Escape calls, the hand-written Dispose that walks the ring, and the ordering comment that kept the
 // pool alive until the leases were back. What replaces them:
-//   - 'using Pool<BufferCell> pool' declares the terminal's allocator: 'new BufferCell[n]' in this type takes a buffer
-//     from it, and the compiler drops it after everything else the terminal owns.
+//   - '_pool' is the terminal's allocator, an ordinary owned field: 'new(_pool) BufferCell[n]' takes a buffer from it,
+//     and the compiler drops it after everything else the terminal owns.
 //   - The ring is an 'OwnerArray<Line>' over 'Lease<Line>.Rent(n)': an owned array of owned lines (each line owns its
 //     cells), rented from ArrayPool<Line>.Shared. Dropping the ring drops every line in it, then returns the array.
 //   - Assigning to an owned location drops what it held: 'LineAt(i) = default' returns a line's buffer, and
@@ -25,8 +25,8 @@ public unsafe struct KeenTerminal
 {
     private static int s_live;
 
-    // The terminal's allocator: serves 'new BufferCell[n]', and drops after the lines. Named, so a resize can replace it.
-    using Pool<BufferCell> pool;
+    // The terminal's allocator: 'new(_pool) BufferCell[n]' names it, and it drops after the lines. A resize replaces it.
+    private Pool<BufferCell> _pool;
 
     // The ring of lines, rented from ArrayPool<Line>.Shared: a resize that changes its size reuses arrays.
     private OwnerArray<Line> _lines;
@@ -58,7 +58,7 @@ public unsafe struct KeenTerminal
         EraseAttributes = AttributeData.Default;
         _capacity = rows + scrollback;
         _width = cols;
-        pool = new Pool<BufferCell>(_capacity, cols);
+        _pool = new Pool<BufferCell>(_capacity, cols);
         _lines = new OwnerArray<Line>(Lease<Line>.Rent(_capacity));
         Interlocked.Increment(ref s_live);
 
@@ -89,7 +89,7 @@ public unsafe struct KeenTerminal
     public readonly long TrimmedLines => _trimmedLines;
 
     /// <summary>The pool's buffers currently out: one per line.</summary>
-    public readonly int LeasesInUse => pool.InUse;
+    public readonly int LeasesInUse => _pool.InUse;
 
     public int ViewportY
     {
@@ -211,7 +211,7 @@ public unsafe struct KeenTerminal
 
         // A bigger ring or wider lines. Buffers may be longer than lines, and the pool may have more buffers than the
         // ring has lines, so this only needs a new pool when lines outgrow the buffers or outnumber them.
-        if (newMaxLength > pool.Capacity || newCols > pool.SlotLength)
+        if (newMaxLength > _pool.Capacity || newCols > _pool.SlotLength)
         {
             Rebuild(Math.Max(newMaxLength, _capacity), Math.Max(newCols, _width));
         }
@@ -466,7 +466,7 @@ public unsafe struct KeenTerminal
 
     private readonly void NewLine(ref Line line, BufferCell fill, bool isWrapped)
     {
-        line.Cells = new BufferCell[pool.SlotLength];
+        line.Cells = new(_pool) BufferCell[_pool.SlotLength];
         line.Version = 0;
         line.HasWideCells = false;
         Reset(ref line, fill, isWrapped);
@@ -542,7 +542,7 @@ public unsafe struct KeenTerminal
 
         _lines = move lines;    // the old ring drops: every old line returns its buffer to the old pool, then the array
                                 // goes back to ArrayPool<Line>.Shared
-        pool = move newPool;    // then the old pool drops, with nothing out
+        _pool = move newPool;   // then the old pool drops, with nothing out
         _capacity = capacity;
         _width = width;
         _start = 0;

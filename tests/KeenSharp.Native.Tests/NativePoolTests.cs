@@ -124,6 +124,69 @@ public class NativePoolTests
         }
     }
 
+    [Fact]
+    public void Rent_And_Return_By_Token_Take_And_Give_Back_A_Zeroed_Prefix_Of_A_Slot()
+    {
+        var pool = new NativePool<int>(capacity: 1, slotLength: 8);
+        try
+        {
+            var span = pool.Rent(3, out var token);
+            Assert.Equal(3, span.Length);
+            Assert.All(span.ToArray(), x => Assert.Equal(0, x));
+            span.Fill(7);
+            Assert.Equal(1, pool.InUse);
+            Assert.Throws<InvalidOperationException>(() => pool.Rent(1, out _));
+            pool.Return(token);
+            Assert.Equal(0, pool.InUse);
+            Assert.Throws<InvalidOperationException>(() => pool.Return(token));
+            pool.Return(default);
+            Assert.Throws<ArgumentOutOfRangeException>(() => pool.Rent(9, out _));
+        }
+        finally
+        {
+            pool.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Generic_Callers_Rent_Through_IBufferPool()
+    {
+        static int Sum<TPool>(ref TPool pool)
+            where TPool : struct, IBufferPool<int>
+        {
+            var span = pool.Rent(4, out var token);
+            try
+            {
+                span.Fill(3);
+                var sum = 0;
+                foreach (var x in span)
+                {
+                    sum += x;
+                }
+
+                return sum;
+            }
+            finally
+            {
+                pool.Return(token);
+            }
+        }
+
+        var native = new NativePool<int>(capacity: 1, slotLength: 4);
+        var managed = new Pool<int>(capacity: 1, slotLength: 4);
+        try
+        {
+            Assert.Equal(12, Sum(ref native));
+            Assert.Equal(12, Sum(ref managed));
+            Assert.Equal(0, native.InUse + managed.InUse);
+        }
+        finally
+        {
+            native.Dispose();
+            managed.Dispose();
+        }
+    }
+
     private static NativeLease<int> RentFrom(NativePool<int> pool) => pool.New();
 
     private struct Point
