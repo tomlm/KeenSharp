@@ -269,8 +269,25 @@ public static class AllocationVerifier
 
         public void Check()
         {
+            // Depth of nested gc { } regions: the IL between Gc.Begin() and Gc.End() may allocate.
+            var gcDepth = 0;
             foreach (var instruction in method.Body.Instructions)
             {
+                switch (GcAllowance.GcRegionMarker(instruction))
+                {
+                    case 1:
+                        gcDepth++;
+                        continue;
+                    case -1:
+                        gcDepth = Math.Max(0, gcDepth - 1);
+                        continue;
+                }
+
+                if (gcDepth > 0)
+                {
+                    continue;
+                }
+
                 switch (instruction.OpCode.Code)
                 {
                     case Code.Newobj:

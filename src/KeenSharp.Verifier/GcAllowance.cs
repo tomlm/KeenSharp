@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace KeenSharp.Verifier;
 
@@ -18,6 +19,7 @@ namespace KeenSharp.Verifier;
 internal static class GcAllowance
 {
     private const string AllowGCAttributeName = "KeenSharp.AllowGCAttribute";
+    private const string GcMarkerTypeName = "KeenSharp.Gc";
 
     private static readonly string[] StateMachineAttributes =
     [
@@ -58,7 +60,10 @@ internal static class GcAllowance
         return TypeName(source.DeclaringType) + "." + source.Name;
     }
 
-    /// <summary>Every <c>[AllowGC]</c> member and type in the module, for the summary count.</summary>
+    /// <summary>
+    /// Every <c>[AllowGC]</c> member and type in the module, and every <c>gc { }</c> region (a call to
+    /// <c>KeenSharp.Gc.Begin()</c>), for the summary count.
+    /// </summary>
     public static IEnumerable<string> Sites(ModuleDefinition module)
     {
         foreach (var type in module.GetTypes())
@@ -75,7 +80,64 @@ internal static class GcAllowance
                     yield return TypeName(type) + "." + member.Name;
                 }
             }
+
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody || IsGeneratedHelperType(type))
+                {
+                    continue;
+                }
+
+                foreach (var instruction in method.Body.Instructions)
+                {
+                    if (GcRegionMarker(instruction) == 1)
+                    {
+                        yield return DisplayName(method) + ": gc { } block" + SourceSuffix(method, instruction);
+                    }
+                }
+            }
         }
+    }
+
+    /// <summary>
+    /// 1 for a call to <c>KeenSharp.Gc.Begin()</c>, -1 for <c>KeenSharp.Gc.End()</c>, 0 for anything else. The Keen#
+    /// compiler lowers <c>gc { ... }</c> to its statements between the two calls.
+    /// </summary>
+    public static int GcRegionMarker(Instruction instruction)
+    {
+        if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt)
+            || instruction.Operand is not MethodReference { Parameters.Count: 0 } callee
+            || callee.DeclaringType.FullName != GcMarkerTypeName)
+        {
+            return 0;
+        }
+
+        return callee.Name switch
+        {
+            "Begin" => 1,
+            "End" => -1,
+            _ => 0,
+        };
+    }
+
+    /// <summary>" (file:line)" for the instruction's source location, when the PDB has one.</summary>
+    private static string SourceSuffix(MethodDefinition method, Instruction instruction)
+    {
+        if (!method.DebugInformation.HasSequencePoints)
+        {
+            return string.Empty;
+        }
+
+        var points = method.DebugInformation.GetSequencePointMapping();
+        for (var current = instruction; current is not null; current = current.Previous)
+        {
+            if (points.TryGetValue(current, out var point) && !point.IsHidden)
+            {
+                return $" ({System.IO.Path.GetFileName(point.Document.Url)}:{point.StartLine})";
+            }
+        }
+
+        return string.Empty;
     }
 
     /// <summary>Whether <paramref name="type"/> is generated code that belongs to no single user method.</summary>
