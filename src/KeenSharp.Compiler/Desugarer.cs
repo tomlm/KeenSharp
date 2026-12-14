@@ -45,6 +45,13 @@ public static class Desugarer
             public static T Take<T>(T value) => value;
             public static T[] NewIn<TAllocator, T>(TAllocator allocator, T[] array) => array;
             public static T NewObjectIn<TAllocator, T>(TAllocator allocator, T value) => value;
+
+            // 'new(heap)': the GC heap, whatever allocator is in scope.
+            public static readonly HeapAllocator Heap = default;
+
+            public readonly struct HeapAllocator
+            {
+            }
         }
 
         // A method declared 'uses allocator': it allocates from its caller's allocator.
@@ -73,6 +80,12 @@ public static class Desugarer
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
     private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
     private const string NewObjectInPrefix = "global::" + MarkerTypeName + ".NewObjectIn(";
+
+    /// <summary>What <c>heap</c> in <c>new(heap)</c> desugars to.</summary>
+    private const string HeapMarker = "global::" + MarkerTypeName + ".Heap";
+
+    /// <summary>The name of the marker type <see cref="HeapMarker"/> has.</summary>
+    public const string HeapAllocatorTypeName = "HeapAllocator";
 
     /// <summary>Desugars one <c>.ks</c> file.</summary>
     /// <param name="text">The <c>.ks</c> source.</param>
@@ -302,6 +315,12 @@ public static class Desugarer
         if (j >= tokens.Length || partners[j] < 0)
         {
             return;
+        }
+
+        // new(heap): the GC heap, overriding any allocator in scope ('heap' is contextual here).
+        if (close == i + 3 && tokens[i + 2].IsKind(SyntaxKind.IdentifierToken) && tokens[i + 2].ValueText == "heap")
+        {
+            edits.Add(new TextEdit(tokens[i + 2].Span, HeapMarker));
         }
 
         var gap = TextSpan.FromBounds(tokens[close].SpanStart, tokens[typeStart].SpanStart);

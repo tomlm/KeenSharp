@@ -111,12 +111,14 @@ public struct Arena : IDisposable, IObjectAllocator
     /// object still holds keep their targets alive until they are overwritten or the arena is disposed.
     /// </para>
     /// <para>
-    /// Not marked <c>[return: AllocatedFrom]</c>: the object is not owned by the caller, and is never released on its
-    /// own (the arena is). For Patina it is a borrow of the arena.
+    /// <c>[return: RegionOf]</c>, not <c>[return: AllocatedFrom]</c>: the object is not owned by the caller, and is never
+    /// released on its own (the arena is). It lives in the arena's region, and Patina reports it leaving that region
+    /// (PAT032) when its class is <c>[ArenaObject]</c>, as the Keen# compiler marks arena classes.
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [return: RegionOf]
     public readonly T NewObject<T>()
         where T : class, IArenaObject<T>
     {
@@ -149,6 +151,13 @@ public struct Arena : IDisposable, IObjectAllocator
     /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
     [InvalidatesBorrows]
     public readonly void Reset() => State.Reset();
+
+    /// <summary>
+    /// The arena's current generation, which every <see cref="Reset"/> and <see cref="Dispose"/> moves on: what the
+    /// debug-build check on arena objects compares against (<see cref="ArenaGeneration"/>).
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
+    public readonly ArenaGeneration Generation => State.Generation;
 
     /// <summary>Returns every chunk to the pool. Nothing from the arena may be used afterwards. Safe to call twice.</summary>
     public void Dispose()
@@ -196,6 +205,9 @@ public struct Arena : IDisposable, IObjectAllocator
         private int _current;
         private int _used;
 
+        // The arena's slot in the generation table, taken the first time a debug check asks (0 until then).
+        private int _generationSlot;
+
         public int ChunkSize { get; } = chunkSize;
 
         public long Allocated { get; private set; }
@@ -205,6 +217,8 @@ public struct Arena : IDisposable, IObjectAllocator
         public bool Disposed { get; private set; }
 
         public ArenaObjectList?[] Objects => _objects;
+
+        public ArenaGeneration Generation => ArenaGenerations.Of(ref _generationSlot);
 
         /// <summary>The first object of class <typeparamref name="T"/> from this arena: a list for its slot.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -241,6 +255,11 @@ public struct Arena : IDisposable, IObjectAllocator
 
         public void Reset()
         {
+            if (_generationSlot != 0)
+            {
+                ArenaGenerations.Advance(_generationSlot);
+            }
+
             foreach (var list in _objects)
             {
                 if (list is not null)
@@ -267,6 +286,12 @@ public struct Arena : IDisposable, IObjectAllocator
 
         public void Dispose()
         {
+            if (_generationSlot != 0)
+            {
+                ArenaGenerations.Release(_generationSlot);
+                _generationSlot = 0;
+            }
+
             ReturnChunks(from: 0);
             Lists.Return(_chunks, clearArray: true);
             _chunks = [];

@@ -25,6 +25,11 @@ internal sealed partial class Lowerer
     private const string InitName = "__KeenInit";
     private const string NewName = "__KeenNew";
 
+    /// <summary>The debug check (<see cref="KeenCompileOptions.ArenaChecks"/>): the field, the setter, and the checking accessor.</summary>
+    private const string GenerationField = "__keenGeneration";
+    private const string StampName = "__KeenStamp";
+    private const string LiveName = "__KeenLive";
+
     /// <summary>Loop statements, and the block allocators hoisted out of the loops inside them to just before them.</summary>
     private readonly Dictionary<StatementSyntax, List<LocalDeclarationStatementSyntax>> _hoistTargets = new();
 
@@ -77,6 +82,18 @@ internal sealed partial class Lowerer
         var allocatorOriginal = node.ArgumentList.Arguments[0].Expression;
         var creation = (BaseObjectCreationExpressionSyntax)node.ArgumentList.Arguments[1].Expression;
         var type = _model.GetTypeInfo(creation).Type as INamedTypeSymbol;
+        if (Allocators.IsHeap(_model.GetTypeInfo(allocatorOriginal).Type))
+        {
+            // new(heap) C(args): a GC object, whatever allocator is in scope (an owned class is still dropped).
+            if (_facts.IsNativeClass(type))
+            {
+                Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
+                    $"'{type!.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so it can't come from the heap.");
+            }
+
+            return ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
+        }
+
         string? error = null;
         if (!Allocators.ServesObjects(_model.GetTypeInfo(allocatorOriginal).Type))
         {
@@ -254,8 +271,21 @@ internal sealed partial class Lowerer
     {
         visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
         var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, symbol.IsExtensionMethod, symbol);
-        return visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
+        visited = visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
+
+        // Its result comes from the caller's arena, and lives as long as it (Patina checks the caller, PAT032).
+        return symbol.ReturnsVoid ? visited : AddAttribute(visited, RegionOfAllocator);
     }
+
+    /// <summary><c>[return: RegionOf("__keenAlloc")]</c>: the result lives in the region of the hidden allocator parameter.</summary>
+    private const string RegionOfAllocator = "return: global::Patina.RegionOf(\"" + Allocators.HiddenParameter + "\")";
+
+    /// <summary>
+    /// A constructor's parameter list for <c>__KeenNew</c>: a parameter the constructor keeps in the new object
+    /// (<c>[StoredIn]</c>) is kept in an object from the allocator's region.
+    /// </summary>
+    private static string NewParameter(string parameter)
+        => parameter.Replace("[global::Patina.StoredIn]", "[global::Patina.StoredIn(\"" + Allocators.HiddenParameter + "\")]", System.StringComparison.Ordinal);
 
     private LocalFunctionStatementSyntax LowerUsesAllocatorFunction(LocalFunctionStatementSyntax node, LocalFunctionStatementSyntax visited, IMethodSymbol symbol)
     {
@@ -335,6 +365,29 @@ internal sealed partial class Lowerer
         members.Add(ParseMemberDeclaration(
             nl + indent + "static " + full + " global::KeenSharp.IArenaObject<" + full + ">.CreateForArena() => new(default(global::KeenSharp.ArenaObjectTag));" + nl)!);
 
+        if (_arenaChecks)
+        {
+            // The debug check: the arena's generation when it handed the object out, checked at every member access.
+            var name = node.Identifier.ValueText;
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "/// <summary>The generation of the arena this object came from (the debug check, written by the Keen# compiler).</summary>" + nl +
+                indent + "private global::KeenSharp.ArenaGeneration " + GenerationField + ";" + nl)!);
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "private " + full + " " + StampName + "(global::KeenSharp.ArenaGeneration generation)" + nl +
+                indent + "{" + nl +
+                indent + "    this." + GenerationField + " = generation;" + nl +
+                indent + "    return this;" + nl +
+                indent + "}" + nl)!);
+            members.Add(ParseMemberDeclaration(
+                nl + indent + "/// <summary><paramref name=\"value\"/>, after checking that its arena hasn't been reset or disposed since it was handed out (the debug check, written by the Keen# compiler).</summary>" + nl +
+                indent + "[return: global::System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(value))]" + nl +
+                indent + "internal static " + full + "? " + LiveName + "([global::Patina.Borrowed] " + full + "? value)" + nl +
+                indent + "{" + nl +
+                indent + "    value?." + GenerationField + ".ThrowIfStale(\"" + name + "\");" + nl +
+                indent + "    return value;" + nl +
+                indent + "}" + nl)!);
+        }
+
         var constructors = node.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList();
         if (constructors.Count == 0)
         {
@@ -348,6 +401,7 @@ internal sealed partial class Lowerer
         }
 
         visited = AddBaseType(node, visited, "global::KeenSharp.IArenaObject<" + full + ">");
+        visited = AddAttribute(visited, "global::Patina.ArenaObject");
         return visited.WithMembers(visited.Members.AddRange(members.Select(m => MapTo(m, line, column))));
     }
 
@@ -426,10 +480,13 @@ internal sealed partial class Lowerer
             nl +
             indent + "/// <summary><c>new " + type.Name + "(...)</c> from an allocator (written by the Keen# compiler): an object from <paramref name=\"" + Allocators.HiddenParameter + "\"/>, then the constructor body.</summary>" + nl +
             indent + "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]" + nl +
+            indent + "[" + RegionOfAllocator + "]" + nl +
             indent + access + " static " + unsafeModifier + full + " " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
-                + string.Concat(parameters.Select(p => ", " + p)) + ")" + nl +
+                + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
             indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.ObjectAllocatorInterface + nl +
-            indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()." + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
+            indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()."
+                + (_arenaChecks ? StampName + "(" + Allocators.HiddenParameter + ".Generation)." : string.Empty)
+                + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
     }
 
     /// <summary>

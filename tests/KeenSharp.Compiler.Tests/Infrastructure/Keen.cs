@@ -44,8 +44,12 @@ internal static class Keen
         => Lower([new KeenSource(FileName, keen)], csharp);
 
     public static KeenCompileResult Lower(IReadOnlyList<KeenSource> keen, params string[] csharp)
+        => Lower(keen, arenaChecks: false, csharp);
+
+    /// <summary>Lowers, with or without the debug check on arena objects (<see cref="KeenCompileOptions.ArenaChecks"/>).</summary>
+    public static KeenCompileResult Lower(IReadOnlyList<KeenSource> keen, bool arenaChecks, params string[] csharp)
     {
-        var options = new KeenCompileOptions { ParseOptions = ParseOptions };
+        var options = new KeenCompileOptions { ParseOptions = ParseOptions, ArenaChecks = arenaChecks };
         foreach (var reference in References)
         {
             options.References.Add(reference);
@@ -68,9 +72,12 @@ internal static class Keen
     }
 
     /// <summary>Lowers, then compiles the lowered code with Roslyn. Fails on Keen# or C# errors.</summary>
-    public static Built Build(string keen, params string[] csharp)
+    public static Built Build(string keen, params string[] csharp) => Build(keen, arenaChecks: false, csharp);
+
+    /// <summary>Lowers (with or without the debug check on arena objects), then compiles the lowered code with Roslyn.</summary>
+    public static Built Build(string keen, bool arenaChecks, params string[] csharp)
     {
-        var result = Lower(keen, csharp);
+        var result = Lower([new KeenSource(FileName, keen)], arenaChecks, csharp);
         Assert.False(result.HasErrors, "Keen# errors: " + string.Join("; ", result.Diagnostics));
         var trees = result.Outputs
             .Select(o => CSharpSyntaxTree.ParseText(o.Text, ParseOptions, Path.Combine("obj", o.FileName), System.Text.Encoding.UTF8))

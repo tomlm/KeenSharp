@@ -108,6 +108,11 @@ public unsafe struct NativeArena : IAllocator, IDisposable
     {
         ThrowIfDisposed();
         var state = _state;
+        if (state->GenerationSlot != 0)
+        {
+            ArenaGenerations.Advance(state->GenerationSlot);
+        }
+
         if (state->Current == null)
         {
             return;
@@ -157,9 +162,29 @@ public unsafe struct NativeArena : IAllocator, IDisposable
             return;
         }
 
+        if (_state->GenerationSlot != 0)
+        {
+            ArenaGenerations.Release(_state->GenerationSlot);
+        }
+
         FreeChunks(_state->First, _state);
         NativeMemory.Free(_state);
         _state = null;
+    }
+
+    /// <summary>
+    /// The arena's current generation, which every <see cref="Reset"/>, <see cref="Trim"/> and <see cref="Dispose"/> moves
+    /// on: what the debug-build check on native classes compares against (<see cref="ArenaGeneration"/>, in a header
+    /// word before each struct; <see cref="Allocator.NewWithGeneration{T, TAlloc}"/>).
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The arena is disposed.</exception>
+    public readonly ArenaGeneration Generation
+    {
+        get
+        {
+            ThrowIfDisposed();
+            return ArenaGenerations.Of(ref _state->GenerationSlot);
+        }
     }
 
     /// <summary>Always false: an arena frees everything at once, never one block.</summary>
@@ -318,6 +343,9 @@ public unsafe struct NativeArena : IAllocator, IDisposable
         public nuint NextChunkSize;
         public nuint AllocatedBefore;
         public nuint Reserved;
+
+        // The arena's slot in the generation table (KeenSharp.ArenaGeneration), taken the first time a debug check asks.
+        public int GenerationSlot;
     }
 
     private struct Chunk

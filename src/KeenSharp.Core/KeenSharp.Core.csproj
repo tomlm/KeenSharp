@@ -23,6 +23,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="KeenSharp.Core.Tests" />
+    <!-- The generation table behind ArenaGeneration, which NativeArena moves on too. -->
+    <InternalsVisibleTo Include="KeenSharp.Native" />
   </ItemGroup>
 
 </Project>

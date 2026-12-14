@@ -113,8 +113,9 @@ These were phase 3 of [milestone 2](../../docs/milestone2.md), and all but the l
    nothing (it owns only other such classes) is an *arena class*, with no `IDisposable`, no `try/finally` and no drop
    anywhere. A class whose drop does something still comes from the heap in an arena scope, since an arena never runs
    drops.
-5. **Recursion that returns owned values.** Done. Arena classes aren't tracked by Patina (the arena owns them), so the
-   temporaries flow into the constructor with nothing to check. The cost: no use-after-move check for arena classes.
+5. **Recursion that returns owned values.** Done. Arena classes aren't owned (the arena frees them), so the
+   temporaries flow into the constructor with nothing to move. Arena objects are shared freely within their arena, so
+   there is no use-after-move check for them; their rule is the region (below).
 6. **An allocator that flows into callees.** Done. `uses allocator` lowers to a hidden first parameter
    `ref __TKeenAlloc __keenAlloc`, generic over the allocator type, and each call passes the caller's innermost
    allocator (KEEN009 when there is none).
@@ -123,11 +124,16 @@ These were phase 3 of [milestone 2](../../docs/milestone2.md), and all but the l
 8. **The native class-to-struct lowering.** Done. `class TreeNode` becomes `unsafe struct TreeNode`, references become
    `TreeNode*`, `left.ItemCheck()` becomes `left->ItemCheck()`, `left is null` becomes `left == null`.
 9. **Borrows across threads.** Still open. The `.ks` file now runs its workers under `Parallel.For`, whose lambdas
-   can't outlive the call. With `Task.Run` and `Task.WaitAll`, Patina reports the lambdas' borrow of the owned `checks`
-   array (PAT021), because it can't see that `WaitAll` joins them. v1 still has no `Send`/`Sync` (a design non-goal).
+   can't outlive the call (Patina's built-in manifest marks its body `borrowed`, so they may capture arena objects
+   too). With `Task.Run` and `Task.WaitAll`, Patina reports the lambdas' borrow of the owned `checks` array (PAT021),
+   because it can't see that `WaitAll` joins them; recognizing that is a planned Patina addition (structured
+   concurrency). v1 still has no `Send`/`Sync` (a design non-goal).
 
-What the compiler doesn't check yet is that no node outlives its arena (design.md's lifetime rules). Returning a node
-out of the block that owns its arena compiles; see [Not handled in phase 3](../../docs/milestone2.md#not-handled-in-phase-3).
+No node can outlive its arena (design.md's "Arena objects and their regions"): Patina 1.4's PAT032 reports a node
+stored somewhere longer-lived, returned past its block, or captured by a task, and Debug builds check every access
+through a node against its arena's generation. `binarytrees.ks` compiles clean under both, unchanged; see
+[Arena regions](../../docs/milestone2.md#arena-regions-after-phase-3). Release builds carry no check, and the timings
+below didn't change.
 
 ### Timing with hyperfine
 
