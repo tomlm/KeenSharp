@@ -1,9 +1,7 @@
 // binarytrees.ks: the Computer Language Benchmarks Game "binary-trees", written as Keen# users should write it.
 //
-// THIS FILE DOES NOT COMPILE YET, and no project builds it (it is a None item in BinaryTrees.PooledGC.csproj).
-// The compiler doesn't yet allocate owned classes from an arena, own self-referential fields, or let a method
-// allocate from its caller's arena (milestone 2, phase 3; README.md, "What the compiler needs", lists every gap).
-// Until it does, BinaryTrees.PooledGC and BinaryTrees.NoGC are this program lowered by hand, once per backing.
+// BinaryTrees.Keen compiles this file with the Keen# compiler (milestone 2, phase 3). BinaryTrees.PooledGC and
+// BinaryTrees.NoGC are the same program lowered by hand, once per backing, for comparison.
 //
 // Rules (https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/binarytrees.html): every node is
 // allocated individually; a program may not write its own arena, pool or free list, but may use a library's.
@@ -13,8 +11,9 @@
 // recycled GC objects; change each one to `using new NativeArena()` (KeenSharp.Native) and the nodes live in native
 // memory. Nothing else in the program changes. Main is plain C#: thread setup and output allocate, as in any C#.
 //
-// The hand-lowered projects differ from this file only where the language can't be lowered yet, plus harness
-// plumbing (BenchHost: "\n" line endings, a --workers option, a --stats line).
+// Main is the program as published. Run is its body with the depth, the worker count and the output as parameters, so
+// BinaryTrees.Keen's harness (BenchHost: "\n" line endings, a --workers option, a --stats line) and the tests can
+// call it; Worker is internal for the tests. Otherwise the projects run this file as written.
 
 using System;
 using System.IO;
@@ -53,46 +52,41 @@ static class BinaryTrees
 {
     const int MinDepth = 4;
 
-    public static void Main(string[] args)
+    public static void Main(string[] args) => Run(args.Length == 0 ? 10 : int.Parse(args[0]), workers: 4, Console.Out);
+
+    public static void Run(int n, int workers, TextWriter output)
     {
-        int maxDepth = args.Length == 0 ? 10 : Math.Max(MinDepth + 2, int.Parse(args[0]));
-        int workers = 4;
+        int maxDepth = Math.Max(MinDepth + 2, n);
 
         int stretchCheck;
         {
             using new Arena();                   // block-scoped: the stretch tree's nodes, freed at the closing brace
             stretchCheck = TreeNode.BottomUpTree(maxDepth + 1).ItemCheck();
         }
-        Console.WriteLine($"stretch tree of depth {maxDepth + 1}\t check: {stretchCheck}");
+        output.WriteLine($"stretch tree of depth {maxDepth + 1}\t check: {stretchCheck}");
 
-        using new Arena();                       // the long-lived tree's nodes, freed when Main returns
+        using new Arena();                       // the long-lived tree's nodes, freed when Run returns
         var longLivedTree = TreeNode.BottomUpTree(maxDepth);
 
         // Each worker takes every workers-th tree of every depth, the published C# program's split, and writes one
-        // row of checks.
+        // row of checks. Parallel.For returns once every worker has, so the workers borrow 'checks' only for the call.
         int depths = (maxDepth - MinDepth) / 2 + 1;
         var checks = new int[workers * depths];
-        var tasks = new Task[workers];
-        for (int w = 0; w < workers; w++)
-        {
-            int worker = w;
-            tasks[w] = Task.Run(() => Worker(worker, workers, maxDepth, checks.AsSpan(worker * depths, depths)));
-        }
-
-        Task.WaitAll(tasks);
+        Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers },
+            worker => Worker(worker, workers, maxDepth, checks.AsSpan(worker * depths, depths)));
 
         for (int d = 0; d < depths; d++)
         {
             int depth = MinDepth + 2 * d, check = 0;
             for (int w = 0; w < workers; w++) check += checks[w * depths + d];
-            Console.WriteLine($"{1 << (maxDepth - depth + MinDepth)}\t trees of depth {depth}\t check: {check}");
+            output.WriteLine($"{1 << (maxDepth - depth + MinDepth)}\t trees of depth {depth}\t check: {check}");
         }
 
-        Console.WriteLine($"long lived tree of depth {maxDepth}\t check: {longLivedTree.ItemCheck()}");
+        output.WriteLine($"long lived tree of depth {maxDepth}\t check: {longLivedTree.ItemCheck()}");
     }
 
     // One worker's trees. After warm-up nothing here allocates on the GC heap: every node comes from the arena.
-    static void Worker(int worker, int workers, int maxDepth, Span<int> checks)
+    internal static void Worker(int worker, int workers, int maxDepth, Span<int> checks)
     {
         for (int depth = MinDepth, d = 0; depth <= maxDepth; depth += 2, d++)
         {

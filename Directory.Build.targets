@@ -27,6 +27,8 @@
     <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.ks', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$(_KeenSharpInRepoKeenFiles.Replace('$(MSBuildProjectDirectory)', ''))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$([System.Text.RegularExpressions.Regex]::Replace('$(_KeenSharpInRepoKeenFiles)', '(?&lt;=^|;)[\\/](bin|obj)[\\/][^;]*', '').Trim(';'))</_KeenSharpInRepoKeenFiles>
+    <!-- A project whose .ks files are outside its folder (KeenCompile items of its own) sets KeenSharpHasKeenSources. -->
+    <_KeenSharpInRepoKeenFiles Condition="'$(_KeenSharpInRepoKeenFiles)' == '' and '$(KeenSharpHasKeenSources)' == 'true'">(KeenCompile items)</_KeenSharpInRepoKeenFiles>
     <KeenSharpTooling Condition="'$(KeenSharpTooling)' == '' and ('$(_KeenSharpInRepoKeenFiles)' != '' or '$(KeenSharpCheckAllocations)' == 'true')">true</KeenSharpTooling>
   </PropertyGroup>
 

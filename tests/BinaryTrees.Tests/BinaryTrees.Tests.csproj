@@ -16,6 +16,7 @@
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.CSharpGC\BinaryTrees.CSharpGC.csproj" />
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.PooledGC\BinaryTrees.PooledGC.csproj" />
     <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.NoGC\BinaryTrees.NoGC.csproj" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.Keen\BinaryTrees.Keen.csproj" />
   </ItemGroup>
 
   <ItemGroup>
