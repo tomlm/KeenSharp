@@ -267,10 +267,17 @@ internal sealed class RegionInference
         switch (argument.Parent)
         {
             case IInvocationOperation invocation when fact.Value.Target is null:
-                // this.Link(p), or : this(p) from a constructor: kept by this object.
-                return invocation.Instance is { } receiver && Unwrap(receiver) is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } && !method.IsStatic
-                    ? ParameterRegion.StoredIn
-                    : ParameterRegion.Escapes;
+                // this.Link(p), or : this(p) from a constructor: kept by this object; other.Link(p): by another parameter's.
+                switch (invocation.Instance is { } receiver ? Unwrap(receiver) : null)
+                {
+                    case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } when !method.IsStatic:
+                        return ParameterRegion.StoredIn;
+                    case IParameterReferenceOperation { Parameter: var keeper } when keeper.ContainingSymbol.Equals(method, SymbolEqualityComparer.Default) && keeper.RefKind == RefKind.None:
+                        storedIn = keeper.Name;
+                        return ParameterRegion.StoredIn;
+                    default:
+                        return ParameterRegion.Escapes;
+                }
 
             case IObjectCreationOperation creation when fact.Value.Target is null:
                 return CreationRegion(method, creation, out storedIn);
