@@ -4,37 +4,45 @@ Dec 13, 2026 · @Tom Laird-McConnell
 
 ## Summary
 
-**Write C#. without the garbage (collection).**
+**Keen#: memory-efficient code without the memory management.** C# without the garbage.
 
-Keen# code looks like ordinary C#, and that is the feature: `new`, `var`, classes and lambdas read the same, but they compile to code that makes&#32;
+Keen# code looks like ordinary C#, and that is the feature: `new`, `var`, classes and lambdas read the same, but they compile to code that reuses memory instead of churning it, with **ownership and lifetimes checked by the compiler**.
 
-> **zero GC allocation**s, with **ownership and lifetimes checked by the compiler**.&#32;
+Today the readable version of a C# hot path and the memory-efficient version are two different programs, one clean and allocating, the other full of pools, `try/finally`, guards and hand-written loops. Keen# makes them the same program.
 
-Today the readable version of a C# hot path and the GC-free version are two different programs, one clean and allocating, the other full of pools, `try/finally`, guards and hand-written loops. Keen# makes them the same program.
+The core value is three things the compiler does for you:
 
-Under the hood, memory is owned, borrowed and dropped under Rust-style rules, with scopes standing in for lifetime annotations and choosing where `new` gets its memory. The output is an ordinary .NET assembly, so any C# project can reference it as a NuGet package and teams adopt it one hot path at a time.
+1. **Ownership checking.** Every pooled buffer, owned object and resource is returned exactly once, never used after return, and never silently given a second owner.
+2. **Bookkeeping written by the compiler.** Drops, drop flags, `try/finally` and struct closures are generated, not hand-written.
+3. **Scope-routed allocation.** `using new Pool<T>()` and plain `new` put memory where the scope says, so the fast path and the safe path are the same path.
+
+Under the hood, memory is owned, borrowed and dropped under Rust-style rules, with scopes standing in for lifetime annotations. By default it sits on existing, battle-tested .NET pools; zero-GC with native memory is a supported opt-in mode, not the identity. The output is an ordinary .NET assembly, so any C# project can reference it as a NuGet package and teams adopt it one hot path at a time.
+
+"Garbage" in the tagline means waste of every kind: needless allocations, leaked buffers and the bookkeeping code that guards against them, not only garbage collection.
 
 ### Goals
 
 - **Feels like C#.** C# syntax, parsed by Roslyn, with classes, properties, generics, LINQ-style chains and `using`.
-- **Zero GC allocations in Keen# code**, enforced by the compiler and verifiable in IL.
-- **Compile-time memory safety** for owned memory: no use-after-free, double free or leaks, without a GC.
+- **Memory-efficient by default.** Near-zero allocations in steady state, through pooling and scope-routed `new`, verifiable by tooling.
+- **Compile-time resource safety**: no leaked leases, double returns, use after return or accidental second owners.
 - **No lifetime annotations.** Borrows are scoped and never stored, so `'a` never appears.
-- **Small, fast-starting binaries**, including under NativeAOT.
+- **Built on proven pools.** `ArrayPool<T>`, `MemoryPool<T>`, `ObjectPool`, CommunityToolkit and Patina.Runtime pools are the default backings; no custom memory manager is required.
+- **Zero-GC when wanted.** Native pools and a strict verifier make GC-free code possible and safe, as an opt-in.
 - **Drop-in .NET interop.** Keen# consumes span-based .NET APIs directly and ships libraries C# can call.
 
 ### Non-goals
 
 - Replacing C#, or running existing C# code unchanged.
-- Removing the GC from the process. The runtime keeps its GC; Keen# code just never feeds it.
+- Removing the GC from the process. The runtime keeps its GC; Keen# just stops churning it.
+- Writing a general-purpose native memory manager in the first version. Native allocators are an optional, later package.
 - A native backend or C ABI in the first version. That comes after the language settles.
 - Matching Rust's full expressiveness (stored references, lifetime-generic types).
 
-## Example: GC-free C# vs Keen#
+## Example: memory-efficient C# vs Keen#
 
-Both versions below route frames from a socket into pooled buffers with zero GC allocations. The C# version carries its correctness in bookkeeping; the Keen# version carries it in the type system.
+Both versions below route frames from a socket into pooled buffers with no steady-state allocations. The C# version carries its correctness in bookkeeping; the Keen# version carries it in the type system.
 
-**Idiomatic GC-free C#** (no analyzers): `ArrayPool<byte>`, spans, a disposable struct and a pre-sized queue. After warm-up it allocates nothing.
+**Idiomatic memory-efficient C#** (no analyzers): `ArrayPool<byte>`, spans, a disposable struct and a pre-sized queue. After warm-up it allocates nothing.
 
 ```csharp
 public struct Frame : IDisposable
@@ -149,13 +157,13 @@ Gone: the double-return guard, `try/finally`, the manual `frame = default`, the 
 | Ownership checks | Analyzer warnings (suppressible) | Compiler errors |
 | Drop after a conditional move | Manual flags and guards | Drop flags, automatic |
 | Prevent copying owned values | Analyzer best effort | Move-only types |
-| GC-free objects | Hand-written `unsafe` structs | Ordinary `class` syntax |
+| Pooled, deterministically dropped objects | Hand-written structs and guards | Ordinary `class` syntax |
 | Capturing lambdas | Allocate unless hand-rolled | Struct closures automatically |
 | `new T()` from a scoped allocator | Helper calls (`NewBuffer()`) | Plain `new`, resolved by scope |
 
 ## Background and prior art
 
-No shipping language combines C# syntax, compile-time ownership checks and no GC. Each neighbor below has one or two of the three.
+No shipping language combines C# syntax, compile-time ownership checks and memory-efficient allocation that works with or without the GC. Each neighbor below has one or two of these.
 
 | Project | C#-like syntax | No GC | Compile-time ownership | Notes |
 | --- | --- | --- | --- | --- |
@@ -165,6 +173,8 @@ No shipping language combines C# syntax, compile-time ownership checks and no GC
 | Unity HPC# / Burst | Yes (subset) | Yes | No | No managed objects, `NativeArray<T>` with explicit `Dispose`; safety checks run in the editor only |
 | Swift, Hylo, Mojo | No | Yes | Yes | Ownership with familiar syntax; Hylo avoids lifetime annotations by banning stored references |
 | Rust | No | Yes | Yes | The model Keen# borrows from, minus lifetimes |
+
+Zero C# (the bflat fork) was the original inspiration: it showed C# can run without a GC, but leaves you with no safety model and little of the library. Keen# takes a different position: Zero C# removes the GC; Keen# makes memory-efficient code safe and easy, GC or not.
 
 Microsoft is also redefining `unsafe` in C# as a caller-facing contract, opt-in in .NET 11 and production in .NET 12 ([Improving C# memory safety](https://devblogs.microsoft.com/dotnet/improving-csharp-memory-safety/)). Under that model `NativeMemory` is unsafe, so Keen#'s owned types are safe boundaries over unsafe memory, with the borrow checker discharging the obligation.
 
@@ -201,7 +211,7 @@ Three keywords are new. Everything else is C# syntax with a precise ownership me
 | --- | --- | --- |
 | `using` | Dispose at scope end | Own and free at scope end; with an allocator, also routes `new` (block, class field, or bare `using new Pool<T>(...);`) |
 | `new` | GC allocation | Allocation from the nearest allocator; `new(heap) T()` overrides |
-| `class` | GC reference type | Uniquely owned, move-only, native memory |
+| `class` | GC reference type | Uniquely owned, move-only, deterministically dropped (optionally pooled) |
 | `struct` | Copied value | Copied if it holds nothing owned, otherwise move-only |
 | `ref` / `in` | By-reference parameters | Exclusive / shared borrows |
 | `scoped`, `ref struct` | Non-escaping references | Same; the basis of the no-lifetimes rule |
@@ -248,7 +258,7 @@ Borrows are second-class: they can be passed down the call stack and held by `re
 
 ### Errors read like C#
 
-Compiler errors name the move and the fix, for example: "`buf` was moved on line 12. Pass `in buf` to borrow it instead." C# developers will trip on assignment-moves at least once, so this message matters more than most.
+Compiler errors name the move and the fix, for example: "`buf` was moved on line 12. Pass `in buf` to borrow it instead." C# developers will trip on the move rules at least once, so these messages matter more than most.
 
 ## Allocation model
 
@@ -331,7 +341,7 @@ At class scope, field order never decides which allocator serves `new`. In a blo
 2. The innermost block-scoped `using` allocator that serves `T`.
 3. A class-scoped `using` allocator.
 4. The assembly default: `[assembly: DefaultAllocator<T>]`.
-5. The built-in default: a general-purpose heap (mimalloc), or the stack when escape analysis proves the value never leaves the frame.
+5. The built-in default: the ordinary GC heap with deterministic drop, or the stack when escape analysis proves the value never leaves the frame.
 
 At each level a typed allocator (`Pool<Buffer>`) beats a catch-all (`Arena`). The IDE hover on `new` names the allocator that served it.
 
@@ -348,16 +358,42 @@ Allocators are dropped in reverse declaration order, after the values allocated 
 
 ### Allocator kinds
 
-The default heap tier is built on .NET's `NativeMemory` (`Alloc`, `AlignedAlloc`, `Realloc`, `Free`), a thin wrapper over the C runtime's malloc. .NET has no allocator abstraction, arenas, pools or allocation tracking over native memory; Patina.Runtime's allocators and the `IAllocator` interface are the layer Keen# adds on top, with mimalloc as an optional backend. Native buffers reach `Memory<T>`-based APIs through a custom `MemoryManager<T>`.
-
 | Kind | Allocate | Free | Best for |
 | --- | --- | --- | --- |
 | Stack (compiler-chosen) | Stack pointer move | At frame exit | Small values that never escape |
-| Heap (default) | malloc-style | Individually, on drop | Independent, long-lived owners |
+| Heap (default) | Ordinary GC allocation | Drop runs deterministically; the GC reclaims the memory | Independent, long-lived owners |
 | Arena | Pointer bump | All at once, on arena drop | Many values that die together: a request, a frame, a parse |
 | Pool | Pop a free slot | Return slot on drop | One type, reused constantly, independent lifetimes |
 
 For a pool, `new T(args)` rents a slot and runs the constructor on it; drop runs the destructor and returns the slot. A constant size that cannot fit a slot is a compile error.
+
+### Pool backings: managed by default, native optional
+
+The ownership rules, scope routing and compiler-written drops are the same for every backing; only where the memory lives changes. Swapping backings is a one-line change to the `using` declaration.
+
+```csharp
+using new Pool<Buffer>(capacity: 64, size: 4096);            // default: managed (ArrayPool-backed)
+using new NativePool<Buffer>(capacity: 64, size: 4096);      // opt-in: KeenSharp.Native, zero GC
+```
+
+**Managed backings are the default**, built on existing, battle-tested .NET pools: `ArrayPool<T>`, `MemoryPool<T>`, `Microsoft.Extensions.ObjectPool`, CommunityToolkit's `MemoryOwner<T>` and `SpanOwner<T>`, and Patina.Runtime's pooled buffers. Teams already using these get compile-time safety for their existing patterns immediately. v1 contains no custom native memory management.
+
+**Native backings are an optional package** (for example `KeenSharp.Native`), built on .NET's `NativeMemory` (`Alloc`, `AlignedAlloc`, `Realloc`, `Free`), possibly with a mimalloc binding. .NET has no allocator abstraction, arenas or pools over native memory; this package adds them. Keen# makes native memory safe to use, because the checker prevents misuse, but nothing in the language depends on it. Native buffers reach `Memory<T>`-based APIs through a custom `MemoryManager<T>`.
+
+| | Managed pool (GC heap) | Native pool (malloc) |
+| --- | --- | --- |
+| Access speed via `Span<T>` | Same | Same |
+| Rent / return cost | Fast (thread-local caches) | Fast |
+| Native I/O and interop | Arrays can move; must be pinned for native calls | Never moves; no pinning |
+| Alignment | ~8–16 bytes | Any (cache lines, pages, SIMD) |
+| Sizes | Rounded up to powers of two | Exact |
+| GC involvement | Lives in gen 2; counted in heap size | None |
+| `byte[]` and `Memory<T>` APIs | Work directly | Need a `MemoryManager<T>` wrapper |
+| Diagnostics | Visible to .NET memory tools | Needs native profilers |
+| Leak, use after return, double return | Prevented by the checker | Prevented by the checker |
+| Strict `NoGC` verifier | Fails | Passes |
+
+For most workloads the throughput difference is small; the choice is about interop and guarantees, not raw speed.
 
 ## Lowering to IL
 
@@ -371,11 +407,11 @@ Keen# does not fork Roslyn. It follows Razor's design: translate `.keen` source 
    - `gc { ... }` → a block marked for the verifier
 2. **Bind** with stock Roslyn, which yields a full semantic model.
 3. **Check ownership** with Patina's analysis, which already runs on the Roslyn semantic model; the markers tell it what `move`, `take` and allocator scopes mean, and its rules become errors.
-4. **Lower** with a `CSharpSyntaxRewriter`: owned classes to struct handles, `new` to the resolved allocator, drops to `try/finally` with drop flags, lambdas to struct closures; markers removed.
+4. **Lower** with a `CSharpSyntaxRewriter`: owned classes to ordinary classes with compiler-inserted drops, `new` to the resolved allocator, drops to `try/finally` with drop flags, lambdas to struct closures; markers removed.
 5. **Emit** with stock Roslyn: IL, PDBs and optimizations, with `#line` mapping so breakpoints, stack traces and errors point at the `.keen` source.
-6. **Verify** the finished assembly has no GC allocations outside `gc { }` blocks (System.Reflection.Metadata or Cecil).
+6. **Verify** the finished assembly against its declared level (`PooledGC` or `NoGC`, below) using System.Reflection.Metadata or Cecil.
 
-The output is the IL that careful hand-written GC-free C# would produce, so NativeAOT, trimming, profilers and decompilers work unchanged.
+The output is the IL that careful hand-written pooled C# would produce, so NativeAOT, trimming, profilers and decompilers work unchanged.
 
 ### Build and IDE integration
 
@@ -385,9 +421,10 @@ The output is the IL that careful hand-written GC-free C# would produce, so Nati
 
 ### How constructs lower
 
-| Keen# construct | Lowers to | Why it is GC-free |
+| Keen# construct | Lowers to | Why it is efficient |
 | --- | --- | --- |
-| Owned `class` | Struct handle over a `NativeMemory.Alloc` pointer (like `Box<T>`) | Never emits `newobj` on a reference type |
+| Owned `class` | An ordinary class with compiler-enforced single ownership and deterministic drop; rented from an `ObjectPool` when a pool is in scope | Reused instead of churned; resources released at a known point |
+| Owned `class` with a native allocator in scope | Struct handle over native memory (like `Box<T>`) | Never emits `newobj` on a reference type |
 | Interfaces and generics | Generics constrained to interfaces, over structs | CoreCLR specializes code per struct type argument: no boxing, no virtual calls |
 | Dynamic dispatch | Hand-built vtables with C# function pointers (`delegate*`) | No delegate objects |
 | Lambdas | Struct closures passed as constrained generics (`TFunc : IFunc<T>`) | No closure or delegate allocation |
@@ -396,15 +433,22 @@ The output is the IL that careful hand-written GC-free C# would produce, so Nati
 | Strings | Owned UTF-8 string type, borrowed as `ReadOnlySpan<byte>` | `System.String` only at the boundary |
 | Errors | `Result<T, E>`; exceptions reserved for panics | Exception objects allocate |
 
-## Zero-GC guarantee
+## Allocation verification levels
 
-The promise is precise: Keen# code makes zero GC allocations. The process still has a GC, but Keen# never feeds it, so it causes no GC pauses.
+Memory efficiency is checked, not claimed. An assembly declares the level it promises, and the verifier enforces it at build time.
+
+| Level | Attribute | Allowed | Guarantee |
+| --- | --- | --- | --- |
+| Pooled (default target) | `[assembly: PooledGC]` (name can change) | Managed pools and GC-backed owned objects | No new GC allocations in steady state, outside `[AllowGC]` / `gc { }` |
+| Zero-GC (opt-in) | `[assembly: NoGC]` | Native backings only | No GC allocations at all outside `[AllowGC]` / `gc { }`; no GC pauses caused by this code |
+
+The process always keeps its GC; even at the `NoGC` level, Keen# code simply never feeds it.
 
 ### How it is enforced
 
-- **IL verifier** in the compiler rejects `newobj` on reference types, `box`, `newarr` and calls to known-allocating BCL members in Keen# method bodies.
-- **Explicit escape hatch**: a `gc { }` block permits allocation where it is unavoidable (calling an object-returning .NET API). It is visible in review and counted by tooling.
-- **Runtime check in tests**: `GC.GetAllocatedBytesForCurrentThread()` stays flat across Keen# calls. A test helper asserts it.
+- **IL verifier** in the compiler checks allocation sites against the declared level: `newobj` on reference types, `box`, `newarr` and calls to known-allocating BCL members. At the `PooledGC` level, allocations through recognized pools are allowed.
+- **Explicit escape hatch**: a `gc { }` block (or `[AllowGC]` in C#) permits allocation where it is unavoidable, such as calling an object-returning .NET API. It is visible in review and counted by tooling.
+- **Runtime check in tests**: `GC.GetAllocatedBytesForCurrentThread()` stays flat across Keen# calls after warm-up. A test helper asserts it.
 
 ### Where the GC can reappear
 
@@ -417,7 +461,7 @@ The promise is precise: Keen# code makes zero GC allocations. The process still 
 
 ### NoGC package convention
 
-A GC-free library carries a marker the verifier enforces, so the label is a guarantee rather than a claim. The name follows D's `@nogc`, which makes the same promise.
+A library that targets the strict zero-GC level carries a marker the verifier enforces, so the label is a guarantee rather than a claim. The name follows D's `@nogc`, which makes the same promise. Libraries at the `PooledGC` level carry that attribute instead and need no package suffix.
 
 - **Assembly attribute** `[assembly: NoGC]`, checked at build time by the IL verifier. A `NoGC` assembly may contain no GC allocations outside `[AllowGC]` members.
 - **Package suffix** `.NoGC` (for example `Iciclecreek.Json.NoGC`) and NuGet tag `nogc`, so the ecosystem is searchable.
@@ -443,7 +487,7 @@ Unannotated APIs default to "may retain". Annotation packs mark non-retaining BC
 
 ### Holding GC objects: `Gc<T>`
 
-The GC cannot see into native memory, so a GC reference stored inside an owned Keen# object must be held through `Gc<T>`, an owned root handle. Ownership governs the root's lifetime; the GC still governs the object's memory.
+Owned objects on the managed backing are ordinary GC objects, so they can hold GC references directly. Native-backed owned objects are different: the GC cannot see into native memory, so a GC reference stored inside one must be held through `Gc<T>`, an owned root handle. Ownership governs the root's lifetime; the GC still governs the object's memory. `Gc<T>` is also useful on its own, because it gives any `IDisposable` deterministic, compiler-enforced disposal.
 
 ```csharp
 gc { var fs = File.OpenRead(path); }   // returns Gc<FileStream>: owned; allocation is explicit
@@ -454,7 +498,7 @@ Parse(in fs);                           // borrow like any owned value
 - `Gc<T>` wraps a `GCHandle` or a slot in a managed handle table. Dropping it releases the root; the GC reclaims the object later.
 - If `T` is `IDisposable`, drop calls `Dispose()` first. This gives compile-time-enforced disposal for ordinary .NET objects: no forgotten `using`, no double dispose.
 - `Gc<T>` moves and borrows like any owned value.
-- GC references in plain locals and parameters need no wrapper, because the JIT tracks stack roots. Storing a reference type in an owned field or collection without `Gc<T>` is a compile error.
+- GC references in plain locals and parameters need no wrapper, because the JIT tracks stack roots. Storing a reference type in a field of a native-backed owned type without `Gc<T>` is a compile error.
 
 ### Shipping Keen# libraries to C#
 
@@ -471,8 +515,8 @@ Patina is Keen#'s analysis engine and its on-ramp: the same ownership rules run 
 |  | Patina (C#) | Keen# |
 | --- | --- | --- |
 | Ownership rules | Roslyn analyzer warnings | Compiler errors |
-| Annotations | `[Owned]`, `[Owns]`, `[Borrowed]` attributes | Keywords (`m``ove, take`, `in`, `ref`), attributes emitted to metadata |
-| Memory | GC plus pooled buffers (Patina.Runtime, CommunityToolkit.HighPerformance) | Native memory only, zero GC allocations |
+| Annotations | `[Owned]`, `[Owns]`, `[Borrowed]` attributes | Keywords (`move`, `take`, `in`, `ref`), attributes emitted to metadata |
+| Memory | GC plus pooled buffers (Patina.Runtime, CommunityToolkit.HighPerformance) | The same managed pools by default, with compiler-written drops; native pools and zero-GC as an opt-in |
 | Adoption | Any existing C# project | New assemblies or hot paths |
 
 The migration path is: turn on Patina in C#, learn the rules as warnings, then move hot paths into a Keen# assembly where they become errors. Rust offers no gradual path like this.
@@ -499,7 +543,7 @@ Borrowing chains are `ref struct` values, so their lambdas can capture locals by
 | Operators | Status |
 | --- | --- |
 | `Where`, `Select`, `Take`, `Skip`, `Zip`, `SelectMany` | Lazy adapters, no allocation |
-| `OrderBy`, `GroupBy`, `Distinct`, `ToDictionary`, `ToList` | Allocate from native memory, return owned results |
+| `OrderBy`, `GroupBy`, `Distinct`, `ToDictionary`, `ToList` | Allocate from the scope's allocator, return owned results |
 | Query syntax (`from ... select`) | Sugar over the same methods |
 | `yield` iterators | Lowered to scoped state-machine structs |
 | `Select` returning references | Allowed only in scoped chains |
@@ -514,29 +558,32 @@ Borrowing chains are `ref struct` values, so their lambdas can capture locals by
 
 ## Milestones
 
-The first spike adds no new syntax: it proves the zero-GC claim on a real workload using Patina and plain C#.
+v1 risk is compiler work, not allocator work: every milestone through the core library runs on managed pools. The first spike adds no new syntax: it proves the memory-efficiency claim on a real workload using Patina and plain C#.
 
 1. **Spike: plain C# with Patina and Patina.Runtime.**
    - Patina strict mode turns ownership warnings into errors, including: values from an allocator cannot outlive it, pool leases must be returned or moved.
-   - Explicit allocators: `using var pool = new Pool<Buffer>(...); var buf = pool.New();`. Add a bump arena to Patina.Runtime if it lacks one.
+   - Explicit allocators over managed pools (`ArrayPool<T>`, Patina.Runtime): `using var pool = new Pool<Buffer>(...); var buf = pool.New();`. Add a bump arena to Patina.Runtime if it lacks one.
    - Optional generator: `[Allocator<Pool<Buffer>>(Capacity = 64, Size = 4096)]` on a partial class emits the pool field, helpers and correctly ordered Dispose.
-   - An IL check rejects `newobj` of reference types, `box` and `newarr`.
+   - An IL check at the `PooledGC` level flags allocations outside recognized pools.
    - One real workload (the XTerm.NET cell buffer or a tokenizer) is rewritten under these rules.
-   - Exit: a benchmark shows flat GC allocation counts and equal or better throughput, and a list of the friction that only a compiler fixes (moves vs `using`, struct copies, `unsafe` boilerplate, helper calls).
+   - Exit: a benchmark shows flat steady-state allocation counts and equal or better throughput, and a list of the friction that only a compiler fixes (moves vs `using`, struct copies, guard boilerplate, helper calls).
 2. **Desugaring front end and lowering.**
    - Token-level desugaring of `move`, `take`, `gc` and bare `using new`.
    - Owned `class` lowering, drop flags, `new` resolution by scope.
    - Exit: the spike workload compiles from `.keen` source with no hand-written `Dispose` calls.
 3. **Core library.**
-   - Owned collections, UTF-8 strings, struct closures and LINQ-style iterators over Patina.Runtime allocators.
-   - Exit: a JSON parse-and-transform sample runs with zero GC allocations.
+   - Owned collections, UTF-8 strings, struct closures and LINQ-style iterators over managed pools and Patina.Runtime allocators.
+   - Exit: a JSON parse-and-transform sample runs with zero steady-state allocations.
 4. **Interop.**
    - BCL annotation pack, `[Owned]`/`[Borrowed]` metadata emission, `IDisposable` surfaces for C# callers, `Gc<T>`.
    - Exit: a Keen# library ships to NuGet and is used from a C# app with Patina enabled.
 5. **Tooling and NativeAOT.**
    - `KeenSharp.Sdk`, `keensharp` CLI, language server with projected C# documents, NativeAOT publish.
    - Exit: the JSON sample publishes as a small native binary with fast startup.
-6. **Later.** Native backend with a C ABI, `async` without allocation, compile-time query generators.
+6. **Native allocators (optional).**
+   - `KeenSharp.Native`: native pools and arenas over `NativeMemory`, possibly a mimalloc binding, and the strict `NoGC` verifier level.
+   - Exit: the JSON sample passes `NoGC` with only a one-line backing change.
+7. **Later.** Native backend with a C ABI, `async` without allocation, compile-time query generators.
 
 ## Open questions
 
@@ -551,8 +598,6 @@ The first spike adds no new syntax: it proves the zero-GC claim on a real worklo
 
 ## Naming
 
-GC-free libraries carry `[assembly: NoGC]` and the `.NoGC` package suffix; "NoNet" is the informal name for the ecosystem.
-
 **Keen#** (KeenSharp when spelled out; "Keen" in conversation) is the name. Keen means sharp, which places it in the C# family, and eager, which suits a language people should want to try. It is short, easy to say, and no programming language uses it.
 
 | Identifier | Value |
@@ -566,4 +611,4 @@ Plain `keen` is avoided as an identifier: the Keen.io analytics company owns the
 
 GC-free libraries carry `[assembly: NoGC]` and the `.NoGC` package suffix; "NoNet" is the informal name for the ecosystem.
 
-Taglines: "C# without the garbage.", "Write C#. Ship GC-free.", "Scope decides." and "Where you declare it is how long it lives."
+Headline: "Memory-efficient code without the memory management." Taglines: "C# without the garbage.", "Scope decides." and "Where you declare it is how long it lives."
