@@ -4,8 +4,9 @@
 //
 // Two differences from design.md, both because of what milestone 2 covers:
 //   - A frame's buffer is a 'byte[]' (an owned array from the pool) instead of a pooled 'Buffer' class, and Frame is a
-//     struct: owned classes from an allocator are phase 3. A struct holding an owned field is owned and move-only all
-//     the same, and 'new Frame(...)' allocates nothing.
+//     struct: Pool<T> serves arrays, and an Arena serves only classes whose drop does nothing, while a frame's drop
+//     returns its buffer. A struct holding an owned field is owned and move-only all the same, and 'new Frame(...)'
+//     allocates nothing.
 //   - Counting bytes uses a loop: struct closures for lambdas are milestone 3. The source is a Stream, not a socket.
 using System;
 using System.IO;

@@ -854,6 +854,14 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = RemoveAllocatorAttribute(visited);
         }
 
+        // A static allocator (design.md's AppPools.Buffers) lives for the whole app: the field owns it, and nothing
+        // drops it. [Owns] tells Patina so; 'new(AppPools.Buffers) T[n]' then allocates from it.
+        if (field.IsStatic && Allocators.IsAllocatorType(field.Type)
+            && !field.GetAttributes().Any(a => a.AttributeClass?.Name == "OwnsAttribute"))
+        {
+            return AddAttribute(visited, "global::Patina.Owns");
+        }
+
         var arenaField = IsArenaClassField(field);
         if (!StripsReadOnly(field) && !arenaField)
         {

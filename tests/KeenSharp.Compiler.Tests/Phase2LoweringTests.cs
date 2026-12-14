@@ -353,6 +353,32 @@ public class Phase2LoweringTests
             }
             """));
 
+    /// <summary>
+    /// A static allocator lives for the whole app (design.md's AppPools): the lowering marks the field [Owns], so Patina
+    /// doesn't report the pool escaping to a static, and <c>new(Pools.Longs) long[n]</c> allocates from it.
+    /// </summary>
+    [Fact]
+    public async Task A_Static_Allocator_Is_Owned_By_Its_Field()
+        => Assert.Equal("1,0", await RunAsync("""
+            public static class Pools
+            {
+                public static Pool<long> Longs = new(capacity: 2, slotLength: 4);
+            }
+
+            public static class T
+            {
+                public static string Run()
+                {
+                    string inUse;
+                    {
+                        var a = new(Pools.Longs) long[3];
+                        inUse = Pools.Longs.InUse.ToString();
+                    }
+                    return inUse + "," + Pools.Longs.InUse;
+                }
+            }
+            """));
+
     // -----------------------------------------------------------------------------------------------------------------
     // Consuming methods (rule 10): [ConsumesThis]
     // -----------------------------------------------------------------------------------------------------------------

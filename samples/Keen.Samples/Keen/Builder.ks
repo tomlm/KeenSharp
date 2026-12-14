@@ -4,20 +4,30 @@
 // ownership: on a temporary ('new RequestBuilder().Url(...)') the chain owns the builder and hands it to Build, and on
 // a variable ('b.Url(...)') it is only a borrow of 'b'. The call site needs no 'move': after 'var r = b.Build();',
 // using 'b' is an error (Patina's PAT002, at the .ks line), so the reuse bug the C# version allows can't compile.
+//
+// The body is a plain 'byte[]' written with 'new(Pools.Bodies)': an app-wide pool, like design.md's AppPools. A
+// class-scoped 'using new Pool<byte>' in the builder would not do, because its buffers can't leave the builder and
+// Build hands the body to the request.
 using System;
 using KeenSharp;
 using Patina;
 
 namespace Keen.Samples;
 
-/// <summary>A request: owns its body.</summary>
+/// <summary>Allocators that live for the whole app.</summary>
+public static class Pools
+{
+    public static Pool<byte> Bodies = new(capacity: 8, slotLength: 1024);
+}
+
+/// <summary>A request: owns its body, which goes back to Pools.Bodies when the request drops.</summary>
 public struct Request
 {
     private readonly string _url;
-    private Lease<byte> _body;
+    private byte[] _body;
     private readonly int _headers;
 
-    public Request(string url, Lease<byte> body, int headers)
+    public Request(string url, byte[] body, int headers)
     {
         _url = url;
         _body = move body;
@@ -34,7 +44,7 @@ public struct Request
 public class RequestBuilder
 {
     private string _url = string.Empty;
-    private Lease<byte> _body;          // owned: dropped with the builder unless Build moves it out
+    private byte[] _body;               // owned: dropped with the builder unless Build moves it out
     private int _headers;
 
     // 'url' by value, not 'in string': the builder keeps it.
@@ -52,7 +62,7 @@ public class RequestBuilder
 
     public RequestBuilder Body(int length)
     {
-        _body = Lease<byte>.Rent(length);   // rented from ArrayPool<byte>.Shared; assigning drops any earlier body
+        _body = new(Pools.Bodies) byte[length];   // assigning drops any earlier body
         return this;
     }
 
