@@ -12,7 +12,7 @@ public enum Severity
     Error,
 }
 
-/// <summary>A check the verifier runs on every method body of a NoGC assembly.</summary>
+/// <summary>A check the verifier runs on every method body of a <c>PooledGC</c> or <c>NoGC</c> assembly.</summary>
 /// <param name="Id">The diagnostic ID, such as <c>KS001</c>.</param>
 /// <param name="Severity">Whether a violation fails the build.</param>
 /// <param name="Title">A one-line summary of what the rule rejects.</param>
@@ -25,6 +25,12 @@ public sealed record Rule(string Id, Severity Severity, string Title)
 /// <summary>The verifier's rules.</summary>
 public static class Rules
 {
+    /// <summary>
+    /// The assembly's verification level is invalid: it carries both <c>[assembly: PooledGC]</c> and
+    /// <c>[assembly: NoGC]</c>, or it doesn't match the level the build expects. Reported once, for the assembly.
+    /// </summary>
+    public static readonly Rule KS000_InvalidLevel = new("KS000", Severity.Error, "The assembly's verification level is invalid");
+
     /// <summary><c>newobj</c> on a reference type: classes, delegates, closures, iterator state machines.</summary>
     public static readonly Rule KS001_NewReferenceType = new("KS001", Severity.Error, "Allocates a reference type with new");
 
@@ -40,7 +46,13 @@ public static class Rules
     /// <summary>A <see cref="string"/> literal outside a throw path, keeping <see cref="string"/> at the boundary.</summary>
     public static readonly Rule KS005_StringLiteral = new("KS005", Severity.Warning, "Uses a System.String literal outside a throw path");
 
-    /// <summary>Every rule, in ID order.</summary>
+    /// <summary>
+    /// A call into a recognized managed pool (<c>ArrayPool&lt;T&gt;</c>, KeenSharp's <c>Pool&lt;T&gt;</c>, ...) in a
+    /// <c>NoGC</c> assembly. Allowed at the <c>PooledGC</c> level.
+    /// </summary>
+    public static readonly Rule KS006_ManagedPoolInNoGC = new("KS006", Severity.Error, "Uses a managed pool in a NoGC assembly");
+
+    /// <summary>Every rule a method body is checked against, in ID order (KS000 is about the assembly, not a body).</summary>
     public static IReadOnlyList<Rule> All { get; } =
     [
         KS001_NewReferenceType,
@@ -48,5 +60,6 @@ public static class Rules
         KS003_NewArray,
         KS004_AllocatingCall,
         KS005_StringLiteral,
+        KS006_ManagedPoolInNoGC,
     ];
 }

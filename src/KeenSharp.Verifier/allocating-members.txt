@@ -1,4 +1,4 @@
-# BCL members that allocate on the GC heap, rejected by KS004 in NoGC code.
+# Members that allocate on the GC heap, rejected by KS004 at both verification levels (PooledGC and NoGC).
 #
 # One entry per line: <type full name, generic arity as `N>::<member name>, or ::* for every member of the type.
 # A member name matches every overload. Lines starting with # are comments.
@@ -73,3 +73,8 @@ System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder::AwaitOnCompleted
 System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder::AwaitUnsafeOnCompleted
 System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1::AwaitOnCompleted
 System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1::AwaitUnsafeOnCompleted
+
+# Pool members that allocate an owner object on every call, so they are not steady-state allocation-free even at
+# the PooledGC level. Rent arrays from ArrayPool<T>, or leases from KeenSharp.Pool<T>, instead.
+System.Buffers.MemoryPool`1::Rent
+CommunityToolkit.HighPerformance.Buffers.MemoryOwner`1::Allocate

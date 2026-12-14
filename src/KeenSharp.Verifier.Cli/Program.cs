@@ -7,7 +7,8 @@ using KeenSharp.Verifier;
 namespace KeenSharp.Verifier.Cli;
 
 /// <summary>
-/// keensharp-verify: checks a compiled assembly for GC allocations and prints violations in MSBuild format.
+/// keensharp-verify: checks a compiled assembly against its declared allocation level ([assembly: PooledGC] or
+/// [assembly: NoGC]) and prints violations in MSBuild format.
 /// Exit codes: 0 clean (or nothing to check), 1 errors found, 2 bad usage or an unreadable assembly.
 /// </summary>
 internal static class Program
@@ -15,12 +16,16 @@ internal static class Program
     private const string Usage = """
         Usage: keensharp-verify <assembly> [options]
 
-        Checks an assembly marked [assembly: NoGC] for GC allocations.
+        Checks an assembly against the allocation level it declares:
+          [assembly: PooledGC]  no new GC allocations in steady state; recognized managed pools are allowed.
+          [assembly: NoGC]      no GC allocations at all; managed pools are rejected too (KS006).
 
         Options:
           --ref <path>         A referenced assembly or a directory of them (repeatable).
           --refs-file <path>   A file listing referenced assemblies, one path per line.
-          --all                Check the assembly even without [assembly: NoGC].
+          --level <level>      The level the build expects (PooledGC or NoGC); fail with KS000 if the assembly
+                               declares another level, or none.
+          --all                Check an assembly that declares no level, at the PooledGC level.
           --quiet              Print only violations.
           -h, --help           Show this help.
         """;
@@ -48,8 +53,17 @@ internal static class Program
                     }
 
                     break;
+                case "--level" when i + 1 < args.Length:
+                    if (!Enum.TryParse<VerificationLevel>(args[++i], ignoreCase: true, out var level) || level == VerificationLevel.None)
+                    {
+                        Console.Error.WriteLine("keensharp-verify: unknown level '" + args[i] + "'; use PooledGC or NoGC.");
+                        return 2;
+                    }
+
+                    options.ExpectedLevel = level;
+                    break;
                 case "--all":
-                    options.RequireNoGCMarker = false;
+                    options.RequireLevelMarker = false;
                     break;
                 case "--quiet":
                     quiet = true;
@@ -76,7 +90,7 @@ internal static class Program
         VerificationResult result;
         try
         {
-            result = NoGCVerifier.Verify(assemblyPath, options);
+            result = AllocationVerifier.Verify(assemblyPath, options);
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
@@ -87,12 +101,17 @@ internal static class Program
         var name = Path.GetFileName(assemblyPath);
         if (!result.WasChecked)
         {
-            if (!quiet)
+            foreach (var violation in result.Violations)
             {
-                Console.WriteLine($"keensharp-verify: {name} is not marked [assembly: NoGC]; nothing to check.");
+                Console.WriteLine(violation.ToMSBuildString(assemblyPath));
             }
 
-            return 0;
+            if (!quiet && !result.HasErrors)
+            {
+                Console.WriteLine($"keensharp-verify: {name} declares no level ([assembly: PooledGC] or [assembly: NoGC]); nothing to check.");
+            }
+
+            return result.HasErrors ? 1 : 0;
         }
 
         foreach (var violation in result.Violations)
@@ -105,7 +124,7 @@ internal static class Program
             var errors = result.Violations.Count(v => v.Rule.Severity == Severity.Error);
             var warnings = result.Violations.Count - errors;
             Console.WriteLine(
-                $"keensharp-verify: {name}: {result.MethodsChecked} methods checked, {errors} error(s), {warnings} warning(s), {result.AllowGCSites.Count} [AllowGC] site(s).");
+                $"keensharp-verify: {name} [{LevelText(result)}]: {result.MethodsChecked} methods checked, {errors} error(s), {warnings} warning(s), {result.AllowGCSites.Count} [AllowGC] site(s).");
             foreach (var site in result.AllowGCSites)
             {
                 Console.WriteLine("  [AllowGC] " + site);
@@ -114,4 +133,7 @@ internal static class Program
 
         return result.HasErrors ? 1 : 0;
     }
+
+    private static string LevelText(VerificationResult result)
+        => result.DeclaredLevel == VerificationLevel.None ? result.Level + ", unmarked (--all)" : result.Level.ToString();
 }

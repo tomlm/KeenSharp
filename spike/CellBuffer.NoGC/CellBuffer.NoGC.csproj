@@ -9,7 +9,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>CellBuffer.NoGC</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <KeenSharpNoGC>true</KeenSharpNoGC>
+    <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
   </PropertyGroup>
 
 </Project>

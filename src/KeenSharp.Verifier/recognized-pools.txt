@@ -1,0 +1,38 @@
+# Managed pools the verifier recognizes.
+#
+# At the PooledGC level, calls into these are allowed: they hand out GC memory that is reused, so steady-state code
+# that rents and returns through them makes no new GC allocations. At the NoGC level they are rejected (KS006): the
+# memory still lives on the GC heap. Creating a pool that is a class (new DefaultObjectPool<T>(...)) is a GC
+# allocation at either level (KS001); do it once, in an [AllowGC] member.
+#
+# A pool member that allocates on every call is listed in allocating-members.txt too, so KS004 reports it at both
+# levels: MemoryPool<T>.Rent (an IMemoryOwner<T> object per call) and MemoryOwner<T>.Allocate (a MemoryOwner<T>).
+#
+# One entry per line: <type full name, generic arity as `N>::<member name>, or ::* for every member of the type.
+# A type also covers types derived from it. Lines starting with # are comments.
+
+# System.Buffers
+System.Buffers.ArrayPool`1::*
+System.Buffers.MemoryPool`1::*
+
+# Microsoft.Extensions.ObjectPool
+Microsoft.Extensions.ObjectPool.ObjectPool`1::*
+Microsoft.Extensions.ObjectPool.ObjectPool::*
+Microsoft.Extensions.ObjectPool.ObjectPoolProvider::*
+
+# KeenSharp.Core: the managed default backing. (KeenSharp.Native's NativePool<T>, NativeLease<T> and NativeArena
+# are not listed: they never touch the GC heap.)
+KeenSharp.Pool`1::*
+KeenSharp.Lease`1::*
+KeenSharp.Arena::*
+
+# Patina.Runtime
+Patina.Runtime.PooledBuffer`1::*
+Patina.Runtime.PooledList`1::*
+Patina.Runtime.PooledList::*
+Patina.Runtime.ValueBuffer`1::*
+Patina.Runtime.Rental`1::*
+
+# CommunityToolkit.HighPerformance
+CommunityToolkit.HighPerformance.Buffers.MemoryOwner`1::*
+CommunityToolkit.HighPerformance.Buffers.SpanOwner`1::*

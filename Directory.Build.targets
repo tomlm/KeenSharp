@@ -14,14 +14,16 @@
   </ItemGroup>
 
   <!--
-    In-repo NoGC projects set <KeenSharpNoGC>true</KeenSharpNoGC> and get what a KeenSharp package will give
-    them: the annotations, Patina in strict mode, and the IL verifier built from this repo.
+    In-repo projects set <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel> or <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
+    and get what a KeenSharp package will give them: the annotations, Patina in strict mode, and the IL verifier
+    built from this repo. The project still declares its level in code, [assembly: PooledGC] or [assembly: NoGC]; the
+    verifier fails the build (KS000) if the two disagree.
   -->
-  <PropertyGroup Condition="'$(KeenSharpNoGC)' == 'true'">
+  <PropertyGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
     <KeenSharpVerifierPath>$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\bin\$(Configuration)\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(KeenSharpNoGC)' == 'true'">
+  <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
     <PackageReference Include="Patina.NET" PrivateAssets="all" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\KeenSharp.Verifier.Cli.csproj"
@@ -30,6 +32,6 @@
                       SetConfiguration="Configuration=$(Configuration)" />
   </ItemGroup>
 
-  <Import Project="src\KeenSharp.Build\build\KeenSharp.Build.targets" Condition="'$(KeenSharpNoGC)' == 'true'" />
+  <Import Project="src\KeenSharp.Build\build\KeenSharp.Build.targets" Condition="'$(KeenSharpVerifyLevel)' != ''" />
 
 </Project>
