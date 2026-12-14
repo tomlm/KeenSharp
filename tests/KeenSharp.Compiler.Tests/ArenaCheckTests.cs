@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Threading.Tasks;
 using KeenSharp.Compiler.Tests.Infrastructure;
 
@@ -31,10 +32,10 @@ public class ArenaCheckTests
 
             public static string AfterReset()
             {
-                using Arena scratch = new();
+                var scratch = new Arena();
                 var node = new(scratch) Node(1, null);
                 var before = node.Sum();
-                scratch.Reset();                                // nothing checks this statically yet
+                scratch.Reset();                                // PAT035 reports the use below; the check catches it at run time
                 try
                 {
                     return before + " " + node.Sum();
@@ -48,8 +49,8 @@ public class ArenaCheckTests
             public static string AfterDispose()
             {
                 {
-                    using new Arena();
-                    s_kept = new Node(2, new Node(3, null));       // PAT032 reports this; the check catches it at run time
+                    var arena = new Arena();
+                    s_kept = new(arena) Node(2, new(arena) Node(3, null));   // PAT032 reports this; the check catches it at run time
                 }
 
                 try
@@ -64,7 +65,7 @@ public class ArenaCheckTests
 
             public static int Fresh()
             {
-                using Arena scratch = new();
+                var scratch = new Arena();
                 var total = 0;
                 for (var i = 0; i < 3; i++)
                 {
@@ -97,7 +98,7 @@ public class ArenaCheckTests
         {
             public static string AfterReset()
             {
-                using NativeArena scratch = new();
+                var scratch = new NativeArena();
                 var node = new(scratch) Node(1, new(scratch) Node(2, null));
                 var before = node.Sum();
                 scratch.Reset();
@@ -113,7 +114,7 @@ public class ArenaCheckTests
 
             public static int Fresh()
             {
-                using NativeArena scratch = new();
+                var scratch = new NativeArena();
                 var total = 0;
                 for (var i = 0; i < 3; i++)
                 {
@@ -133,7 +134,7 @@ public class ArenaCheckTests
         var built = Keen.Build(Managed, arenaChecks: true);
         var result = (string)Keen.Run(built, "T", "AfterReset")!;
         Assert.StartsWith("1 This Node came from an arena that has been reset or disposed since: it was allocated in generation ", result);
-        Assert.Contains("copy what must live longer to the heap with new(heap)", result);
+        Assert.Contains("copy what must live longer to the heap (a plain 'new')", result);
     }
 
     [Fact]
@@ -155,16 +156,19 @@ public class ArenaCheckTests
     {
         var built = Keen.Build(Native, arenaChecks: true);
         Assert.Equal("3 Node", Keen.Run(built, "T", "AfterReset"));
-        Assert.Contains("global::KeenSharp.Native.Allocator.NewWithGeneration<global::Node, __TKeenAlloc>(ref __keenAlloc)", built.Text);
+        Assert.Contains("global::KeenSharp.Native.Allocator.NewObjectWithGeneration<global::Node, __TKeenAlloc>(ref __keenAlloc)", built.Text);
         Assert.Contains("global::Node.__KeenLive(next)->Sum()", built.Text);
     }
 
     [Fact]
     public async Task The_Checked_Code_Is_Clean_Under_Patina()
     {
+        // The deliberate mistakes, which the run-time check is tested on: the escape in AfterDispose (PAT032) and the use
+        // after Reset() in AfterReset (PAT035). Nothing else.
         var managed = await Keen.PatinaAsync(Keen.Build(Managed, arenaChecks: true));
-        Assert.Equal("PAT032", Assert.Single(managed).Id);   // the deliberate escape in AfterDispose
-        Assert.Empty(await Keen.PatinaAsync(Keen.Build(Native, arenaChecks: true)));
+        Assert.Equal(["PAT032", "PAT035"], managed.Select(d => d.Id).Order());
+        var native = await Keen.PatinaAsync(Keen.Build(Native, arenaChecks: true));
+        Assert.Equal("PAT035", Assert.Single(native).Id);
     }
 
     [Fact]
@@ -176,7 +180,7 @@ public class ArenaCheckTests
             Assert.DoesNotContain("__keenGeneration", built.Text);
             Assert.DoesNotContain("__KeenLive", built.Text);
             Assert.DoesNotContain("__KeenStamp", built.Text);
-            Assert.DoesNotContain("NewWithGeneration", built.Text);
+            Assert.DoesNotContain("NewObjectWithGeneration", built.Text);
         }
 
         var managed = Keen.Build(Managed, arenaChecks: false);

@@ -301,32 +301,34 @@ internal sealed class RegionInference
     }
 
     /// <summary>
-    /// <c>new C(p)</c> where C keeps <c>p</c>: the new object's region decides. From a block arena of this method (an inner
-    /// region), keeping a parameter is fine; from the caller's allocator (<c>uses allocator</c>), the parameter must
-    /// outlive the caller's arena (<c>[StoredIn("__keenAlloc")]</c>); from a class arena, the instance; from the heap, it escapes.
+    /// <c>new(x) C(p)</c> where C keeps <c>p</c>: the new object's region is the allocator's, which the <c>x</c> names.
+    /// From an arena local of this method (an inner region), keeping a parameter is fine; from an arena parameter, the
+    /// parameter must outlive the caller's arena (<c>[StoredIn(nameof(x))]</c>); from an arena field of <c>this</c>, the
+    /// instance (<c>[StoredIn]</c>); from the heap or a pool (a heap object), it escapes.
     /// </summary>
     private ParameterRegion CreationRegion(IMethodSymbol method, IObjectCreationOperation creation, out string? storedIn)
     {
         storedIn = null;
-        if (!_facts.IsArenaClass(creation.Type) || creation.Initializer is not null || creation.Syntax is not BaseObjectCreationExpressionSyntax syntax)
+        if (!_facts.IsArenaClass(creation.Type)
+            || creation.Initializer is not null
+            || creation.Syntax is not BaseObjectCreationExpressionSyntax syntax
+            || Allocators.NewObjectInMarker(syntax) is not { } marker)
         {
             return ParameterRegion.Escapes;
         }
 
-        if (Allocators.IsInNewObjectIn(syntax))
+        var model = _compilation.GetSemanticModel(syntax.SyntaxTree);
+        var allocator = OwnershipFacts.Strip(Allocators.AllocatorOf(marker));
+        var symbol = model.GetSymbolInfo(allocator).Symbol;
+        switch (symbol)
         {
-            return ParameterRegion.Escapes;
-        }
-
-        var allocator = Allocators.ResolveObjectAllocator(syntax, _compilation.GetSemanticModel(syntax.SyntaxTree));
-        switch (allocator?.Kind)
-        {
-            case ObjectAllocatorKind.Block:
+            case ILocalSymbol:
                 return ParameterRegion.Borrowed;
-            case ObjectAllocatorKind.Caller:
-                storedIn = Allocators.HiddenParameter;
+            case IParameterSymbol parameter when SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, method):
+                storedIn = parameter.Name;
                 return ParameterRegion.StoredIn;
-            case ObjectAllocatorKind.Class when !method.IsStatic:
+            case IFieldSymbol { IsStatic: false } when !method.IsStatic
+                && allocator is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }:
                 return ParameterRegion.StoredIn;
             default:
                 return ParameterRegion.Escapes;

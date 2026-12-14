@@ -8,16 +8,18 @@ using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 namespace KeenSharp.Compiler;
 
 /// <summary>
-/// Milestone 2, phase 3 (docs/milestone2.md): owned classes allocated from a scope allocator.
+/// Milestone 2, phase 3 (docs/milestone2.md): owned classes allocated from an allocator, always named with <c>new(x)</c>.
 /// <list type="bullet">
-///   <item><c>new C(args)</c> of an arena class (<see cref="OwnershipFacts.IsArenaClass"/>) with an allocator serving
-///   objects in scope lowers to <c>C.__KeenNew(ref alloc, args)</c>: an object from the arena, with the constructor body
-///   run on it (<c>__KeenInit</c>). The class gets <c>IArenaObject&lt;C&gt;</c>, a blank constructor for the arena, and
-///   an <c>__KeenInit</c>/<c>__KeenNew</c> pair per constructor.</item>
-///   <item>A <c>uses allocator</c> method gets a hidden first parameter <c>ref __TKeenAlloc __keenAlloc</c>, generic over
-///   the allocator type; each call passes the caller's innermost allocator (KEEN009 when there is none).</item>
-///   <item>Hoisting: an unnamed <c>using new Arena();</c> that starts a loop body becomes one arena before the
-///   outermost loop it can be hoisted out of, reset at the end of every iteration of its own loop.</item>
+///   <item><c>new(arena) C(args)</c> of an arena class (<see cref="OwnershipFacts.IsArenaClass"/>) lowers to
+///   <c>C.__KeenNew(ref arena, args)</c>: an object from the arena, with the constructor body run on it
+///   (<c>__KeenInit</c>). The class gets <c>IArenaObject&lt;C&gt;</c>, a blank constructor for the arena, and an
+///   <c>__KeenInit</c>/<c>__KeenNew</c> pair per constructor. The arena may be a concrete <c>Arena</c> or <c>NativeArena</c>,
+///   or a type parameter constrained to <c>IArena</c> (<c>ref TArena arena</c>), which CoreCLR specializes per arena.</item>
+///   <item><c>new(pool) C(args)</c> of a pooled class (<see cref="OwnershipFacts.IsPooledClass"/>) lowers the same way
+///   from an <c>InstancePool&lt;C&gt;</c>; the class stays owned, and its drop returns it to the pool.</item>
+///   <item>Hoisting: an arena declared by the first statement of a loop body (<c>var arena = new Arena();</c>) and used
+///   only to allocate from, call methods on and pass by <c>ref</c>, becomes one arena before the outermost loop it can be
+///   hoisted out of, reset at the end of every iteration of its own loop.</item>
 /// </list>
 /// </summary>
 internal sealed partial class Lowerer
@@ -37,67 +39,49 @@ internal sealed partial class Lowerer
     private readonly HashSet<LocalDeclarationStatementSyntax> _hoisted = new();
 
     // ---------------------------------------------------------------------------------------------------------------
-    // new C(args) from an arena
+    // new(x) C(args)
     // ---------------------------------------------------------------------------------------------------------------
 
     public override SyntaxNode? VisitObjectCreationExpression(ObjectCreationExpressionSyntax node)
-        => LowerObjectCreation(node) ?? base.VisitObjectCreationExpression(node);
-
-    public override SyntaxNode? VisitImplicitObjectCreationExpression(ImplicitObjectCreationExpressionSyntax node)
-        => LowerObjectCreation(node) ?? base.VisitImplicitObjectCreationExpression(node);
-
-    /// <summary>
-    /// <c>new C(args)</c> of an arena class with an allocator serving objects in scope (the innermost block allocator,
-    /// the caller's allocator, a class allocator): <c>C.__KeenNew(ref alloc, args)</c>. Null otherwise: with nothing
-    /// in scope, an object initializer, or a class whose drop does something (an arena never runs drops), the object
-    /// comes from the heap, as in C#.
-    /// </summary>
-    private ExpressionSyntax? LowerObjectCreation(BaseObjectCreationExpressionSyntax node)
     {
-        if (Allocators.IsInNewObjectIn(node)
-            || _model.GetTypeInfo(node).Type is not INamedTypeSymbol type
-            || !_facts.IsArenaClass(type))
-        {
-            return null;
-        }
-
-        var allocator = node.Initializer is null ? Allocators.ResolveObjectAllocator(node, _model) : null;
-        if (allocator is null)
-        {
-            if (_facts.IsNativeClass(type))
-            {
-                Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
-                    $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so every 'new {type.Name}(...)' needs a NativeArena in scope{(node.Initializer is null ? string.Empty : " and no object initializer")}.");
-            }
-
-            return null;
-        }
-
-        return LowerArenaNew(node, type, ParseExpression(allocator.Expression), node, _facts.BackingAt(allocator, node, _model));
+        CheckHeapCreation(node);
+        return base.VisitObjectCreationExpression(node);
     }
 
-    /// <summary><c>new(x) C(args)</c>: the object from the allocator <c>x</c>.</summary>
+    public override SyntaxNode? VisitImplicitObjectCreationExpression(ImplicitObjectCreationExpressionSyntax node)
+    {
+        CheckHeapCreation(node);
+        return base.VisitImplicitObjectCreationExpression(node);
+    }
+
+    /// <summary>
+    /// Plain <c>new C(args)</c> is the GC heap, as in C#. A native class has no heap form (it is a struct in native memory
+    /// everywhere), so it needs <c>new(arena)</c>: KEEN010.
+    /// </summary>
+    private void CheckHeapCreation(BaseObjectCreationExpressionSyntax node)
+    {
+        if (!Allocators.IsInNewObjectIn(node) && _model.GetTypeInfo(node).Type is INamedTypeSymbol type && _facts.IsNativeClass(type))
+        {
+            Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
+                $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so every allocation of it names the arena: 'new(arena) {type.Name}(...)'.");
+        }
+    }
+
+    /// <summary><c>new(x) C(args)</c>: the object from the arena or object pool <c>x</c>.</summary>
     private SyntaxNode LowerNewObjectIn(InvocationExpressionSyntax node)
     {
-        var allocatorOriginal = node.ArgumentList.Arguments[0].Expression;
+        var allocatorOriginal = Allocators.AllocatorOf(node);
         var creation = (BaseObjectCreationExpressionSyntax)node.ArgumentList.Arguments[1].Expression;
         var type = _model.GetTypeInfo(creation).Type as INamedTypeSymbol;
-        if (Allocators.IsHeap(_model.GetTypeInfo(allocatorOriginal).Type))
-        {
-            // new(heap) C(args): a GC object, whatever allocator is in scope (an owned class is still dropped).
-            if (_facts.IsNativeClass(type))
-            {
-                Report(KeenDiagnostics.KEEN010_NotArenaClass, node,
-                    $"'{type!.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), so it can't come from the heap.");
-            }
-
-            return ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
-        }
+        var allocatorType = _model.GetTypeInfo(allocatorOriginal).Type;
+        var kind = Allocators.KindOf(allocatorType);
 
         string? error = null;
-        if (!Allocators.ServesObjects(_model.GetTypeInfo(allocatorOriginal).Type))
+        if (kind is not (AllocatorKind.Arena or AllocatorKind.InstancePool))
         {
-            error = $"'{allocatorOriginal}' doesn't serve objects: an Arena does.";
+            error = kind == AllocatorKind.BufferPool
+                ? $"'{allocatorOriginal}' is a pool of buffers ('new({allocatorOriginal}) T[n]'); objects come from an arena (Arena, NativeArena) or an InstancePool<{type?.Name ?? "C"}>."
+                : $"'{allocatorOriginal}' isn't an allocator: 'new(x) C(...)' takes an arena (Arena, NativeArena, or a 'ref TArena' parameter where TArena : struct, IArena) or an InstancePool<{type?.Name ?? "C"}>.";
         }
         else if (!_facts.IsKeenClassDeclaration(type))
         {
@@ -107,6 +91,10 @@ internal sealed partial class Lowerer
         {
             error = "'new(allocator)' can't take an object initializer: set the members in the constructor.";
         }
+        else if (kind == AllocatorKind.InstancePool && !SymbolEqualityComparer.Default.Equals(Allocators.ServedClass(allocatorType)?.OriginalDefinition, type!.OriginalDefinition))
+        {
+            error = $"'{allocatorOriginal}' is a pool of '{Allocators.ServedClass(allocatorType)?.Name}', not of '{type.Name}': use an InstancePool<{type.Name}>.";
+        }
 
         if (error is not null)
         {
@@ -115,13 +103,15 @@ internal sealed partial class Lowerer
         }
 
         var allocator = ((ExpressionSyntax)Visit(allocatorOriginal)!).WithoutTrivia();
-        var backing = Allocators.BackingOf(_model.GetTypeInfo(allocatorOriginal).Type);
-        return LowerArenaNew(creation, type!, allocator, node, backing) ?? ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
+        var lowered = kind == AllocatorKind.Arena
+            ? LowerArenaNew(creation, type!, allocator, node, _facts.BackingOf(allocatorType))
+            : LowerPooledNew(creation, type!, allocator, node);
+        return lowered ?? ((ExpressionSyntax)Visit(creation)!).WithTriviaFrom(node);
     }
 
     /// <summary>
-    /// <c>global::N.C.__KeenNew(ref allocator, args)</c> for an arena class; KEEN010 (and null) for an owned class that
-    /// can't come from an arena, which only an explicit <c>new(x) C(...)</c> asks for.
+    /// <c>global::N.C.__KeenNew(ref arena, args)</c> for an arena class; KEEN010 (and null) for an owned class that can't
+    /// come from an arena, or one whose representation (object or native struct) doesn't match the arena's backing.
     /// </summary>
     private ExpressionSyntax? LowerArenaNew(BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol type, ExpressionSyntax allocator, SyntaxNode mapNode, Backings backing)
     {
@@ -129,20 +119,39 @@ internal sealed partial class Lowerer
         {
             var reason = _facts.WhyNotArenaClass(type) ?? $"'{type.Name}' isn't an arena class";
             Report(KeenDiagnostics.KEEN010_NotArenaClass, mapNode,
-                $"'{type.Name}' can't come from an arena: {reason}. An arena frees its objects all at once, without dropping them, and hands them out again. Drop 'new(...)' to allocate it from the heap.");
+                $"'{type.Name}' can't come from an arena: {reason}. An arena frees its objects all at once, without dropping them, and hands them out again. Allocate it with plain 'new' (the heap), or from an InstancePool<{type.Name}>, whose objects are dropped one by one.");
             return null;
         }
 
-        // (No backing: a 'uses allocator' method no call gives an allocator; KEEN009 is reported at those calls.)
+        // (No backing: an arena type parameter no call gives an arena; the class's other allocations decide.)
         var expected = _facts.IsNativeClass(type) ? Backings.Native : Backings.Managed;
-        if (backing != Backings.None && backing != expected)
+        if (backing != Backings.None && (backing & expected) == 0)
         {
             Report(KeenDiagnostics.KEEN010_NotArenaClass, mapNode, expected == Backings.Native
-                ? $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), and the allocator here serves managed objects."
-                : $"'{type.Name}' is a managed object (it is allocated from an Arena elsewhere), and the allocator here is a NativeArena.");
+                ? $"'{type.Name}' is a struct in native memory (it is allocated from a NativeArena elsewhere), and the arena here serves managed objects."
+                : $"'{type.Name}' is a managed object (it is allocated from an Arena elsewhere), and the arena here is a NativeArena.");
             return null;
         }
 
+        return NewCall(creation, type, allocator, mapNode);
+    }
+
+    /// <summary><c>global::N.C.__KeenNew(ref pool, args)</c> for a pooled class; KEEN010 (and null) for one that can't be pooled.</summary>
+    private ExpressionSyntax? LowerPooledNew(BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol type, ExpressionSyntax allocator, SyntaxNode mapNode)
+    {
+        if (!_facts.IsPooledClass(type))
+        {
+            var reason = _facts.WhyNotPooledClass(type) ?? $"'{type.Name}' isn't a pooled class";
+            Report(KeenDiagnostics.KEEN010_NotArenaClass, mapNode,
+                $"'{type.Name}' can't come from a pool: {reason}. A pool hands its objects out again, running the constructor on a used one.");
+            return null;
+        }
+
+        return NewCall(creation, type, allocator, mapNode);
+    }
+
+    private ExpressionSyntax NewCall(BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol type, ExpressionSyntax allocator, SyntaxNode mapNode)
+    {
         var arguments = creation.ArgumentList is null ? ArgumentList() : (ArgumentListSyntax)Visit(creation.ArgumentList)!;
         var call = InvocationExpression(
             MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, ParseTypeName(FullName(type)), IdentifierName(NewName)),
@@ -155,178 +164,57 @@ internal sealed partial class Lowerer
     private static ArgumentSyntax RefArgument(ExpressionSyntax expression)
         => Argument(null, Token(SyntaxKind.RefKeyword).WithTrailingTrivia(Space), expression.WithoutTrivia());
 
-    /// <summary><paramref name="list"/> with <paramref name="argument"/> inserted at <paramref name="index"/>, separated by ", ".</summary>
-    private static ArgumentListSyntax PrependArgument(ArgumentListSyntax list, ArgumentSyntax argument, int index = 0)
+    /// <summary><paramref name="list"/> with <paramref name="argument"/> first, separated by ", ".</summary>
+    private static ArgumentListSyntax PrependArgument(ArgumentListSyntax list, ArgumentSyntax argument)
     {
         var arguments = list.Arguments.ToList();
         var separators = list.Arguments.GetSeparators().ToList();
-        arguments.Insert(index, argument);
-        separators.Insert(System.Math.Min(index, separators.Count), Token(SyntaxKind.CommaToken).WithTrailingTrivia(Space));
+        arguments.Insert(0, argument);
+        separators.Insert(0, Token(SyntaxKind.CommaToken).WithTrailingTrivia(Space));
         return list.WithArguments(SeparatedList(arguments, separators.Take(arguments.Count - 1)));
     }
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // uses allocator
-    // ---------------------------------------------------------------------------------------------------------------
-
-    /// <summary>
-    /// A call to a <c>uses allocator</c> method passes the caller's allocator first: <c>M(ref __keenAlloc0, args)</c>.
-    /// KEEN009 when there is no allocator at the call.
-    /// </summary>
-    private ExpressionSyntax AddCallerAllocator(InvocationExpressionSyntax original, ExpressionSyntax visited)
-    {
-        if (visited is not InvocationExpressionSyntax call
-            || _model.GetSymbolInfo(original).Symbol is not IMethodSymbol method
-            || !Allocators.UsesAllocator(method))
-        {
-            return visited;
-        }
-
-        if (Allocators.ResolveObjectAllocator(original, _model) is not { } allocator)
-        {
-            Report(KeenDiagnostics.KEEN009_NoAllocator, original,
-                $"'{method.Name}' uses its caller's allocator, and there is none here. Declare one before the call ('using new Arena();'), or mark the calling method 'uses allocator'.");
-            return visited;
-        }
-
-        // An extension method called as a static method takes its receiver first.
-        var index = method.ReducedFrom is null && method.IsExtensionMethod ? 1 : 0;
-        var lowered = call.WithArgumentList(PrependArgument(call.ArgumentList, RefArgument(ParseExpression(allocator.Expression)), index));
-
-        // Explicit type arguments: the allocator's type is the last one.
-        var name = call.Expression switch
-        {
-            GenericNameSyntax generic => generic,
-            MemberAccessExpressionSyntax { Name: GenericNameSyntax generic } => generic,
-            MemberBindingExpressionSyntax { Name: GenericNameSyntax generic } => generic,
-            _ => null,
-        };
-        if (name is not null)
-        {
-            var types = name.TypeArgumentList;
-            var withAllocator = name.WithTypeArgumentList(types.WithArguments(SeparatedList(
-                [.. types.Arguments, ParseTypeName(allocator.TypeText)],
-                [.. types.Arguments.GetSeparators(), Token(SyntaxKind.CommaToken).WithTrailingTrivia(Space)])));
-            lowered = lowered.ReplaceNode(lowered.DescendantNodes().OfType<GenericNameSyntax>().First(g => g.IsEquivalentTo(name)), withAllocator);
-        }
-
-        return MapLike(lowered, original);
-    }
-
-    /// <summary>
-    /// A <c>uses allocator</c> method or local function: the marker attribute goes, and it gets the hidden type parameter
-    /// <c>__TKeenAlloc</c> (constrained to <c>struct, IObjectAllocator</c>) and the hidden first parameter
-    /// <c>ref __TKeenAlloc __keenAlloc</c>, after <c>this</c> on an extension method.
-    /// </summary>
-    private (TypeParameterListSyntax TypeParameters, ParameterListSyntax Parameters, SyntaxList<TypeParameterConstraintClauseSyntax> Constraints)
-        UsesAllocatorSignature(SyntaxToken identifier, TypeParameterListSyntax? typeParameters, ParameterListSyntax parameters, SyntaxList<TypeParameterConstraintClauseSyntax> constraints, bool isExtension, IMethodSymbol? symbol)
-    {
-        // The allocator's interface: native when its callers give it a NativeArena.
-        var backings = symbol is null ? Backings.None : _facts.CallerBackings(symbol);
-        if (backings == (Backings.Managed | Backings.Native))
-        {
-            _diagnostics.Add(Diagnostic.Create(KeenDiagnostics.KEEN010_NotArenaClass, _source.ToOriginalLocation(identifier.Span),
-                $"'{identifier.ValueText}' uses its caller's allocator, and its callers give it both an Arena and a NativeArena: the classes it allocates have one representation, an object or a native struct."));
-        }
-
-        var allocatorInterface = backings == Backings.Native ? Allocators.NativeAllocatorInterface : Allocators.ObjectAllocatorInterface;
-        var hiddenType = TypeParameter(Allocators.HiddenTypeParameter);
-        typeParameters = typeParameters is null
-            ? TypeParameterList(SingletonSeparatedList(hiddenType))
-            : typeParameters.WithParameters(SeparatedList(
-                [.. typeParameters.Parameters, hiddenType],
-                [.. typeParameters.Parameters.GetSeparators(), Token(SyntaxKind.CommaToken).WithTrailingTrivia(Space)]));
-
-        var hidden = Parameter(Identifier(Allocators.HiddenParameter))
-            .WithModifiers(TokenList(Token(SyntaxKind.RefKeyword).WithTrailingTrivia(Space)))
-            .WithType(IdentifierName(Allocators.HiddenTypeParameter).WithTrailingTrivia(Space));
-        var list = parameters.Parameters.ToList();
-        var separators = parameters.Parameters.GetSeparators().ToList();
-        var index = isExtension ? 1 : 0;
-        list.Insert(index, hidden);
-        separators.Insert(System.Math.Min(index, separators.Count), Token(SyntaxKind.CommaToken).WithTrailingTrivia(Space));
-        var close = parameters.CloseParenToken;
-        parameters = parameters
-            .WithParameters(SeparatedList(list, separators.Take(list.Count - 1)))
-            .WithCloseParenToken(close.WithTrailingTrivia(Space));
-
-        var clause = ((MethodDeclarationSyntax)ParseMemberDeclaration(
-            "void M() where " + Allocators.HiddenTypeParameter + " : struct, " + allocatorInterface + " { }")!).ConstraintClauses[0];
-        if (constraints.Count == 0)
-        {
-            clause = clause.WithTrailingTrivia(close.TrailingTrivia);
-        }
-        else
-        {
-            var last = constraints[^1];
-            constraints = constraints.Replace(last, last.WithTrailingTrivia(Space));
-            clause = clause.WithTrailingTrivia(last.GetTrailingTrivia());
-        }
-
-        var (line, column) = Position(identifier.SpanStart);
-        return (MapTo(typeParameters, line, column), MapTo(parameters, line, column), constraints.Add(MapTo(clause, line, column)));
-    }
-
-    private MethodDeclarationSyntax LowerUsesAllocatorMethod(MethodDeclarationSyntax node, MethodDeclarationSyntax visited, IMethodSymbol symbol)
-    {
-        visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
-        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, symbol.IsExtensionMethod, symbol);
-        visited = visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
-
-        // Its result comes from the caller's arena, and lives as long as it (Patina checks the caller, PAT032).
-        return symbol.ReturnsVoid ? visited : AddAttribute(visited, RegionOfAllocator);
-    }
-
-    /// <summary><c>[return: RegionOf("__keenAlloc")]</c>: the result lives in the region of the hidden allocator parameter.</summary>
-    private const string RegionOfAllocator = "return: global::Patina.RegionOf(\"" + Allocators.HiddenParameter + "\")";
+    /// <summary><c>[return: RegionOf("__keenAlloc")]</c>: the result lives in the region of the allocator <c>__KeenNew</c> takes.</summary>
+    private const string RegionOfAllocator = "return: global::Patina.RegionOf(\"" + Allocators.AllocatorParameter + "\")";
 
     /// <summary>
     /// A constructor's parameter list for <c>__KeenNew</c>: a parameter the constructor keeps in the new object
     /// (<c>[StoredIn]</c>) is kept in an object from the allocator's region.
     /// </summary>
     private static string NewParameter(string parameter)
-        => parameter.Replace("[global::Patina.StoredIn]", "[global::Patina.StoredIn(\"" + Allocators.HiddenParameter + "\")]", System.StringComparison.Ordinal);
+        => parameter.Replace("[global::Patina.StoredIn]", "[global::Patina.StoredIn(\"" + Allocators.AllocatorParameter + "\")]", System.StringComparison.Ordinal);
 
-    private LocalFunctionStatementSyntax LowerUsesAllocatorFunction(LocalFunctionStatementSyntax node, LocalFunctionStatementSyntax visited, IMethodSymbol symbol)
+    /// <summary>
+    /// A method returning an arena object (or a native class's handle) that takes arenas or arena objects as parameters:
+    /// <c>[return: RegionOf(nameof(p))]</c> for each, so its result belongs to its caller's arena, as
+    /// <c>new(arena) C(...)</c> in it makes it (Patina checks the caller, PAT032). Without the attribute Patina would tie
+    /// the result to the arena-object arguments only, and a node from the arena parameter couldn't be returned.
+    /// </summary>
+    private MethodDeclarationSyntax AddResultRegion(MethodDeclarationSyntax visited, IMethodSymbol symbol)
     {
-        visited = RemoveMarkerAttribute(visited, Desugarer.UsesAllocatorAttributeName);
-        var (types, parameters, constraints) = UsesAllocatorSignature(node.Identifier, visited.TypeParameterList, visited.ParameterList, visited.ConstraintClauses, isExtension: false, symbol);
-        return visited.WithTypeParameterList(types).WithParameterList(parameters).WithConstraintClauses(constraints);
-    }
-
-    /// <summary>Removes the attribute list holding <c>[global::name]</c>, keeping its leading trivia on what follows.</summary>
-    private static T RemoveMarkerAttribute<T>(T node, string name)
-        where T : SyntaxNode
-    {
-        var lists = node switch
+        var returned = symbol.ReturnType is IPointerTypeSymbol pointer ? pointer.PointedAtType : symbol.ReturnType;
+        if (!_facts.IsArenaClass(returned)
+            || symbol.GetReturnTypeAttributes().Any(a => a.AttributeClass?.Name == "RegionOfAttribute")
+            || !symbol.Parameters.Any(p => Allocators.KindOf(p.Type) == AllocatorKind.Arena))
         {
-            MemberDeclarationSyntax member => member.AttributeLists,
-            LocalFunctionStatementSyntax function => function.AttributeLists,
-            _ => default,
-        };
-        var list = lists.FirstOrDefault(l => l.Attributes.Any(a => a.Name.ToString().EndsWith(name, System.StringComparison.Ordinal)));
-        if (list is null)
-        {
-            return node;
+            return visited;
         }
 
-        var leading = list.GetLeadingTrivia();
-        var index = lists.IndexOf(list);
-        SyntaxNode without = node switch
+        var sources = symbol.Parameters
+            .Where(p => Allocators.KindOf(p.Type) == AllocatorKind.Arena || (p.RefKind == RefKind.None && _facts.IsArenaClass(p.Type)))
+            .Select(p => "return: global::Patina.RegionOf(\"" + p.Name + "\")")
+            .ToList();
+        if (!symbol.IsStatic && _facts.IsArenaClass(symbol.ContainingType))
         {
-            MemberDeclarationSyntax member => member.WithAttributeLists(lists.RemoveAt(index)),
-            LocalFunctionStatementSyntax function => function.WithAttributeLists(lists.RemoveAt(index)),
-            _ => node,
-        };
-
-        // The desugarer put the marker first, so what followed it starts the declaration now and takes its place on the line.
-        if (index != 0)
-        {
-            return (T)without;
+            sources.Add("return: global::Patina.RegionOf");
         }
 
-        var first = without.GetFirstToken();
-        return (T)without.ReplaceToken(first, first.WithLeadingTrivia(leading));
+        foreach (var source in sources)
+        {
+            visited = AddAttribute(visited, source);
+        }
+
+        return visited;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -388,22 +276,92 @@ internal sealed partial class Lowerer
                 indent + "}" + nl)!);
         }
 
+        members.AddRange(InitAndNewForEachConstructor(node, visited, symbol, fields, indent, pooled: false));
+        visited = AddBaseType(node, visited, "global::KeenSharp.IArenaObject<" + full + ">");
+        visited = AddAttribute(visited, "global::Patina.ArenaObject");
+        return visited.WithMembers(visited.Members.AddRange(members.Select(m => MapTo(m, line, column))));
+    }
+
+    /// <summary>
+    /// The <c>__KeenInit</c>/<c>__KeenNew</c> pair for each instance constructor (or the implicit one). A class with no
+    /// constructor of its own also gets an explicit parameterless one, since the blank constructor would otherwise hide the
+    /// implicit one that plain <c>new C()</c> (the heap) calls.
+    /// </summary>
+    private List<MemberDeclarationSyntax> InitAndNewForEachConstructor(
+        ClassDeclarationSyntax node, TypeDeclarationSyntax visited, INamedTypeSymbol symbol, List<ISymbol> fields, string indent, bool pooled)
+    {
+        var members = new List<MemberDeclarationSyntax>();
         var constructors = node.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList();
         if (constructors.Count == 0)
         {
-            members.AddRange(InitAndNew(symbol, null, null, fields, indent));
+            members.Add(ParseMemberDeclaration(
+                _newLine + indent + "/// <summary>The implicit constructor, made explicit beside the compiler's blank one (written by the Keen# compiler).</summary>" + _newLine +
+                indent + "public " + node.Identifier.ValueText + "()" + _newLine +
+                indent + "{" + _newLine +
+                indent + "}" + _newLine)!);
+            members.AddRange(InitAndNew(symbol, null, null, fields, indent, pooled));
         }
 
         foreach (var constructor in constructors)
         {
             var visitedConstructor = (ConstructorDeclarationSyntax)visited.Members[node.Members.IndexOf(constructor)];
-            members.AddRange(InitAndNew(symbol, constructor, visitedConstructor, fields, indent));
+            members.AddRange(InitAndNew(symbol, constructor, visitedConstructor, fields, indent, pooled));
         }
 
-        visited = AddBaseType(node, visited, "global::KeenSharp.IArenaObject<" + full + ">");
-        visited = AddAttribute(visited, "global::Patina.ArenaObject");
+        return members;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Pooled classes
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A pooled class gets what an <c>InstancePool&lt;C&gt;</c> needs to hand out its objects again:
+    /// <c>IPoolObject&lt;C&gt;</c> with a blank constructor and the pool the object returns to, and per constructor the same
+    /// <c>__KeenInit</c> an arena class gets, with a <c>__KeenNew(ref pool, args)</c> that takes the object from the pool.
+    /// It stays an owned class: its drop (<see cref="AddOrExtendDispose"/>) runs its cleanup and then returns it.
+    /// </summary>
+    private TypeDeclarationSyntax LowerPooledClass(ClassDeclarationSyntax node, TypeDeclarationSyntax visited)
+    {
+        var symbol = _model.GetDeclaredSymbol(node);
+        if (symbol is null || !_facts.IsPooledClass(symbol) || symbol.DeclaringSyntaxReferences[0].GetSyntax() != node)
+        {
+            return visited;
+        }
+
+        var full = FullName(symbol);
+        var nl = _newLine;
+        var indent = IndentOf(node.CloseBraceToken) + "    ";
+        var (line, column) = Position(node.Identifier.SpanStart);
+        var fields = ResettableFields(symbol);
+        var members = new List<MemberDeclarationSyntax>
+        {
+            ParseMemberDeclaration(
+                indent + "/// <summary>A blank object for a pool to hand out (written by the Keen# compiler); <c>" + InitName + "</c> sets its fields each time the pool hands it out.</summary>" + nl +
+                indent + "private " + node.Identifier.ValueText + "(global::KeenSharp.ArenaObjectTag _)" + nl +
+                indent + "{" + nl +
+                string.Concat(fields.Select(f => indent + "    this." + Escape(f.Name) + " = default!;" + nl)) +
+                indent + "}" + nl)!,
+            ParseMemberDeclaration(
+                nl + indent + "static " + full + " global::KeenSharp.IPoolObject<" + full + ">.CreateForPool() => new(default(global::KeenSharp.ArenaObjectTag));" + nl)!,
+            ParseMemberDeclaration(
+                nl + indent + "/// <summary>The pool this object goes back to when it drops (written by the Keen# compiler); null for an object from the heap.</summary>" + nl +
+                indent + "private object? " + PoolHomeField + ";" + nl)!,
+            ParseMemberDeclaration(
+                nl + indent + "object? global::KeenSharp.IPoolObject<" + full + ">.PoolHome" + nl +
+                indent + "{" + nl +
+                indent + "    get => this." + PoolHomeField + ";" + nl +
+                indent + "    set => this." + PoolHomeField + " = value;" + nl +
+                indent + "}" + nl)!,
+        };
+
+        members.AddRange(InitAndNewForEachConstructor(node, visited, symbol, fields, indent, pooled: true));
+        visited = AddBaseType(node, visited, "global::KeenSharp.IPoolObject<" + full + ">");
         return visited.WithMembers(visited.Members.AddRange(members.Select(m => MapTo(m, line, column))));
     }
+
+    /// <summary>The field a pooled object keeps its pool in.</summary>
+    private const string PoolHomeField = "__keenPool";
 
     /// <summary>The instance fields and settable auto-properties a reused object resets, in declaration order.</summary>
     private static List<ISymbol> ResettableFields(INamedTypeSymbol type)
@@ -413,7 +371,7 @@ internal sealed partial class Lowerer
 
     /// <summary><c>__KeenInit</c> and <c>__KeenNew</c> for one constructor (or the implicit one, when both are null).</summary>
     private IEnumerable<MemberDeclarationSyntax> InitAndNew(
-        INamedTypeSymbol type, ConstructorDeclarationSyntax? original, ConstructorDeclarationSyntax? visited, List<ISymbol> fields, string indent)
+        INamedTypeSymbol type, ConstructorDeclarationSyntax? original, ConstructorDeclarationSyntax? visited, List<ISymbol> fields, string indent, bool pooled)
     {
         var nl = _newLine;
         var full = FullName(type);
@@ -470,22 +428,24 @@ internal sealed partial class Lowerer
 
         var init = (MethodDeclarationSyntax)ParseMemberDeclaration(
             nl +
-            indent + "/// <summary><c>new " + type.Name + "(...)</c> run on an object an arena hands out (written by the Keen# compiler): the fields the constructor doesn't set first are reset, then its body runs.</summary>" + nl +
+            indent + "/// <summary><c>new " + type.Name + "(...)</c> run on an object " + (pooled ? "a pool" : "an arena") + " hands out (written by the Keen# compiler): the fields the constructor doesn't set first are reset, then its body runs.</summary>" + nl +
             indent + "private " + unsafeModifier + full + " " + InitName + "(" + string.Join(", ", parameters) + ")" + nl +
             indent + "{" + nl +
             indent + "}" + nl)!;
         yield return init.WithBody(init.Body!.WithStatements(List(statements)));
 
+        var alloc = Allocators.AllocatorParameter;
+        var allocType = Allocators.AllocatorTypeParameter;
         yield return ParseMemberDeclaration(
             nl +
-            indent + "/// <summary><c>new " + type.Name + "(...)</c> from an allocator (written by the Keen# compiler): an object from <paramref name=\"" + Allocators.HiddenParameter + "\"/>, then the constructor body.</summary>" + nl +
+            indent + "/// <summary><c>new(" + (pooled ? "pool" : "arena") + ") " + type.Name + "(...)</c> (written by the Keen# compiler): an object from <paramref name=\"" + alloc + "\"/>, then the constructor body.</summary>" + nl +
             indent + "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]" + nl +
-            indent + "[" + RegionOfAllocator + "]" + nl +
-            indent + access + " static " + unsafeModifier + full + " " + NewName + "<" + Allocators.HiddenTypeParameter + ">(ref " + Allocators.HiddenTypeParameter + " " + Allocators.HiddenParameter
-                + string.Concat(parameters.Select(p => ", " + NewParameter(p))) + ")" + nl +
-            indent + "    where " + Allocators.HiddenTypeParameter + " : struct, " + Allocators.ObjectAllocatorInterface + nl +
-            indent + "    => " + Allocators.HiddenParameter + ".NewObject<" + full + ">()."
-                + (_arenaChecks ? StampName + "(" + Allocators.HiddenParameter + ".Generation)." : string.Empty)
+            (pooled ? string.Empty : indent + "[" + RegionOfAllocator + "]" + nl) +
+            indent + access + " static " + unsafeModifier + full + " " + NewName + "<" + allocType + ">(ref " + allocType + " " + alloc
+                + string.Concat(parameters.Select(p => ", " + (pooled ? PooledParameter(p) : NewParameter(p)))) + ")" + nl +
+            indent + "    where " + allocType + " : struct, " + (pooled ? Allocators.InstancePoolInterface + "<" + full + ">" : Allocators.ArenaInterface) + nl +
+            indent + "    => " + alloc + (pooled ? ".NewObject()." : ".NewObject<" + full + ">().")
+                + (_arenaChecks && !pooled ? StampName + "(" + alloc + ".Generation)." : string.Empty)
                 + InitName + "(" + string.Join(", ", arguments) + ");" + nl)!;
     }
 
@@ -579,8 +539,17 @@ internal sealed partial class Lowerer
         return updated.WithBaseList(BaseList(colon, SingletonSeparatedList<BaseTypeSyntax>(added.WithTrailingTrivia(trailing))));
     }
 
-    /// <summary>An instance field of an arena class loses <c>readonly</c>: <c>__KeenInit</c> sets it on a reused object.</summary>
-    private bool IsArenaClassField(IFieldSymbol field) => !field.IsStatic && !field.IsConst && _facts.IsArenaClass(field.ContainingType);
+    /// <summary>An instance field of an arena or pooled class loses <c>readonly</c>: <c>__KeenInit</c> sets it on a reused object.</summary>
+    private bool IsReusedClassField(IFieldSymbol field)
+        => !field.IsStatic && !field.IsConst && (_facts.IsArenaClass(field.ContainingType) || _facts.IsPooledClass(field.ContainingType));
+
+    /// <summary>
+    /// A constructor parameter for a pooled class's <c>__KeenNew</c>: a pooled object lives on the heap, so a parameter
+    /// its constructor keeps escapes (no <c>[StoredIn]</c>, which would name a receiver the static method doesn't have).
+    /// </summary>
+    private static string PooledParameter(string parameter)
+        => parameter.Replace("[global::Patina.StoredIn] ", string.Empty, System.StringComparison.Ordinal)
+            .Replace("[global::Patina.StoredIn]", string.Empty, System.StringComparison.Ordinal);
 
     // ---------------------------------------------------------------------------------------------------------------
     // Hoisting block arenas out of loops
@@ -642,8 +611,8 @@ internal sealed partial class Lowerer
     }
 
     /// <summary>
-    /// At the outermost loop of a function: finds the unnamed block allocators that start a loop body inside it and have
-    /// a <c>Reset()</c>, and decides where each goes: before the outermost enclosing loop its initializer doesn't depend on.
+    /// At the outermost loop of a function: finds the arenas that start a loop body inside it (<see cref="IsHoistable"/>),
+    /// and decides where each goes: before the outermost enclosing loop its initializer doesn't depend on.
     /// </summary>
     private void PlanHoisting(StatementSyntax loop)
     {
@@ -687,13 +656,55 @@ internal sealed partial class Lowerer
         }
     }
 
-    /// <summary>An unnamed block allocator (<c>using new Arena();</c>) whose type can be reset: hoistable out of a loop.</summary>
+    /// <summary>
+    /// An arena local that a loop body starts with (<c>var arena = new Arena();</c>), of a type with a public
+    /// <c>Reset()</c>, that the body uses only to allocate from (<c>new(arena)</c>), call methods on (other than
+    /// <c>Dispose</c>) and pass by <c>ref</c> or <c>in</c>. Then one arena before the loop, reset at the end of every
+    /// iteration, behaves the same as a new arena per iteration, and is hoisted. Anything else (a <c>move</c>, an
+    /// assignment, a copy, a lambda capturing it) keeps it where it is.
+    /// </summary>
     private bool IsHoistable(LocalDeclarationStatementSyntax declaration)
-        => Allocators.IsAllocatorDeclaration(declaration, _model)
-            && declaration.Declaration.Variables is [{ Initializer: not null } variable]
-            && Allocators.IsUnnamed(variable.Identifier.ValueText)
-            && _model.GetTypeInfo(declaration.Declaration.Type).Type is { } type
-            && type.GetMembers("Reset").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 0 && m.DeclaredAccessibility == Accessibility.Public);
+    {
+        if (!declaration.UsingKeyword.IsKind(SyntaxKind.None)
+            || declaration.Declaration.Variables is not [{ Initializer: not null } variable]
+            || _model.GetDeclaredSymbol(variable) is not ILocalSymbol local
+            || Allocators.KindOf(local.Type) != AllocatorKind.Arena
+            || !local.Type.GetMembers("Reset").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 0 && m.DeclaredAccessibility == Accessibility.Public)
+            || declaration.Parent is not BlockSyntax body)
+        {
+            return false;
+        }
+
+        foreach (var reference in body.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (reference.Identifier.ValueText != variable.Identifier.ValueText
+                || !SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(reference).Symbol, local))
+            {
+                continue;
+            }
+
+            if (reference.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+            {
+                return false;
+            }
+
+            var allowed = reference.Parent switch
+            {
+                MemberAccessExpressionSyntax access when access.Expression == reference
+                    => access.Name.Identifier.ValueText != "Dispose",
+                ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.RefKeyword or (int)SyntaxKind.InKeyword } => true,
+                ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax marker } argument
+                    => OwnershipFacts.MarkerName(marker) is "NewIn" or "NewObjectIn" && marker.ArgumentList.Arguments[0] == argument,
+                _ => false,
+            };
+            if (!allowed)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// A loop that block allocators were hoisted to: <c>{ var a = new Arena(); try { loop } finally { a.Dispose(); } }</c>,
@@ -717,8 +728,10 @@ internal sealed partial class Lowerer
             var variable = declaration.Declaration.Variables[0];
             var name = Escape(variable.Identifier.ValueText);
             var initializer = ((ExpressionSyntax)Visit(variable.Initializer!.Value)!).WithoutTrivia();
-            var local = (LocalDeclarationStatementSyntax)ParseStatement(indent + "var " + name + " = __INIT;" + nl);
-            local = local.ReplaceNode(Placeholder(local, "__INIT"), initializer);
+            var local = (LocalDeclarationStatementSyntax)ParseStatement(indent + "__TYPE " + name + " = __INIT;" + nl);
+            local = local.ReplaceNodes(
+                [Placeholder(local, "__TYPE"), Placeholder(local, "__INIT")],
+                (original, _) => original.Identifier.ValueText == "__INIT" ? initializer : ((TypeSyntax)Visit(declaration.Declaration.Type)!).WithoutTrivia().WithLeadingTrivia(Whitespace(indent)).WithTrailingTrivia(Space));
             local = MapLike(local, declaration);
             var type = _model.GetTypeInfo(declaration.Declaration.Type).Type;
             var drop = name + (type is not null && OwnershipFacts.IsNullable(type) ? "?" : string.Empty) + ".Dispose();";

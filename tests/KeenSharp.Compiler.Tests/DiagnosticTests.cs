@@ -172,10 +172,11 @@ public class DiagnosticTests
                 public static int M(Pool<int> pool)
                 {
                     var a = new int[4];
-                    using new Pool<int>(capacity: 1, slotLength: 4);
+                    var mine = new Pool<int>(capacity: 1, slotLength: 4);
                     var b = new int[4];
                     var c = new(pool) int[2];
-                    return a.Length + b.Length + c.Length;
+                    var d = new(mine) int[2];
+                    return a.Length + b.Length + c.Length + d.Length;
                 }
             }
             """));
@@ -222,46 +223,83 @@ public class DiagnosticTests
         Assert.Equal("'move this' was replaced by the [ConsumesThis] attribute: write '[ConsumesThis] public R Build()' (with 'using Patina;').", message);
     }
 
+    /// <summary>
+    /// KEEN005 (two allocators serving one type) is retired: allocations name their allocator, so two pools of one type
+    /// in a scope are just two locals or fields.
+    /// </summary>
     [Fact]
-    public void KEEN005_Two_Unnamed_Allocators_For_One_Type()
+    public void Two_Allocators_Of_One_Type_Are_Not_An_Error()
+        => Assert.Empty(KeenErrors("""
+            public class C
+            {
+                Pool<int> small = new(capacity: 1, slotLength: 4);
+                Pool<int> large = new(capacity: 1, slotLength: 64);
+
+                public int M()
+                {
+                    var a = new(large) int[64];
+                    var b = new(small) int[4];
+                    var c = new int[4];
+                    return a.Length + b.Length + c.Length;
+                }
+            }
+            """));
+
+    [Fact]
+    public void KEEN011_Using_New_Was_Removed_At_Block_And_Class_Scope()
     {
         var code = """
             public class C
             {
                 using new Pool<int>(capacity: 1);
                 using Pool<int> named = new(capacity: 2);
-                using new Pool<byte>(capacity: 1);
 
                 public void M()
                 {
-                    using new Pool<long>(capacity: 1);
-                    using new Pool<long>(capacity: 2);
+                    using new Arena();
                 }
             }
             """;
         Assert.Equal(
-            [At("KEEN005", code, "named", "named"), At("KEEN005", code, "Pool<long>(capacity: 2)", "using")],
+            [At("KEEN011", code, "using new Pool<int>(capacity: 1);", "using"), At("KEEN011", code, "using Pool<int> named", "using"), At("KEEN011", code, "using new Arena();", "using")],
             KeenErrors(code));
+        var messages = Keen.Lower(Types + code).Diagnostics.Select(d => d.GetMessage()).ToList();
+        Assert.Contains("Declare the allocator as a field, 'private Pool<int> alloc = new(...);', and write 'new(alloc) T(...)' or 'new(alloc) T[n]' at each allocation from it.", messages[0]);
+        Assert.Contains("Declare the allocator as a local, 'var alloc = new Arena(...);'", messages[2]);
     }
 
     [Fact]
-    public void KEEN005_Two_Named_Allocators_Make_A_Plain_New_Ambiguous()
+    public void KEEN012_Uses_Allocator_Was_Removed()
     {
         var code = """
-            public class C
+            public class Node
             {
-                using Pool<int> small = new(capacity: 1, slotLength: 4);
-                using Pool<int> large = new(capacity: 1, slotLength: 64);
+                public static Node Make() uses allocator => new Node();
+            }
+            """;
+        Assert.Equal([At("KEEN012", code, "uses allocator", "uses")], KeenErrors(code));
+        Assert.Contains("'Make<TArena>(ref TArena arena, ...) where TArena : struct, IArena'", Keen.Lower(Types + code).Diagnostics.Single().GetMessage());
+    }
 
-                public int M()
+    [Fact]
+    public void New_From_Something_That_Is_Not_An_Allocator_Is_KEEN001()
+    {
+        var code = """
+            public class Node
+            {
+            }
+
+            public static class T
+            {
+                public static int M(int notAPool)
                 {
-                    var a = new(large) int[64];
-                    var b = new int[4];
-                    return a.Length + b.Length;
+                    var a = new(notAPool) int[4];
+                    var n = new(notAPool) Node();
+                    return a.Length;
                 }
             }
             """;
-        Assert.Equal([At("KEEN005", code, "new int[4]", "new")], KeenErrors(code));
+        Assert.Equal([At("KEEN001", code, "new(notAPool) int[4]", "new"), At("KEEN001", code, "new(notAPool) Node()", "new")], KeenErrors(code));
     }
 
     [Fact]
@@ -596,17 +634,17 @@ public class DiagnosticTests
 
             public class Grid
             {
-                using new Pool<int>(capacity: 8, slotLength: 16);
+                private Pool<int> _pool = new(capacity: 8, slotLength: 16);
                 private Line[] _lines;
 
                 [AllocationFree(false)]
                 public Grid() { _lines = new Line[4]; }
 
-                public void Fill(int i, int n) => _lines[i].Cells = new int[n];
+                public void Fill(int i, int n) => _lines[i].Cells = new(_pool) int[n];
 
                 public int Sum(int n)
                 {
-                    var scratch = new int[n];
+                    var scratch = new(_pool) int[n];
                     var total = 0;
                     for (var i = 0; i < n; i++)
                         total += scratch[i] + i;

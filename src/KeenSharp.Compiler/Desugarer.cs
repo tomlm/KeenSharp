@@ -14,14 +14,11 @@ namespace KeenSharp.Compiler;
 /// <list type="bullet">
 ///   <item><c>move x</c> becomes <c>global::__KeenMarkers.Move(x)</c>, and <c>take this.f</c> becomes
 ///   <c>global::__KeenMarkers.Take(this.f)</c>. The lowering pass replaces both markers.</item>
-///   <item>Allocator declarations. In a class or struct body, <c>using new Pool&lt;T&gt;(...);</c> becomes the field
-///   <c>[global::__KeenAllocator] Pool&lt;T&gt; __keenAlloc0 = new Pool&lt;T&gt;(...);</c>, and <c>using Pool&lt;T&gt; name = ...;</c>
-///   becomes <c>[global::__KeenAllocator] Pool&lt;T&gt; name = ...;</c>. In a block, <c>using new Pool&lt;T&gt;(...);</c> becomes
-///   <c>using var __keenAlloc0 = new Pool&lt;T&gt;(...);</c>; the named form is already a C# using declaration.</item>
 ///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>, and <c>new(x) C(args)</c> becomes
-///   <c>global::__KeenMarkers.NewObjectIn(x, new C(args))</c>.</item>
-///   <item><c>R M(...) uses allocator</c> loses <c>uses allocator</c> and gets <c>[global::__KeenUsesAllocator]</c>
-///   before its modifiers: the method allocates from its caller's allocator.</item>
+///   <c>global::__KeenMarkers.NewObjectIn(x, new C(args))</c>: an allocation from the allocator <c>x</c>.</item>
+///   <item>Removed forms get an error that says what to write instead, and are desugared to something that binds:
+///   <c>using new A(...);</c> (block- or class-scoped allocation routing) and <c>using A name = ...;</c> in a type body
+///   (KEEN011), <c>uses allocator</c> (KEEN012), and <c>new(heap)</c> (KEEN001, plain <c>new</c> is the heap).</item>
 /// </list>
 /// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.ks</c> source.
 /// </summary>
@@ -46,46 +43,16 @@ public static class Desugarer
             public static T[] NewIn<TAllocator, T>(TAllocator allocator, T[] array) => array;
             public static T NewObjectIn<TAllocator, T>(TAllocator allocator, T value) => value;
 
-            // 'new(heap)': the GC heap, whatever allocator is in scope.
-            public static readonly HeapAllocator Heap = default;
-
-            public readonly struct HeapAllocator
-            {
-            }
-        }
-
-        // A method declared 'uses allocator': it allocates from its caller's allocator.
-        [global::System.AttributeUsage(global::System.AttributeTargets.Method)]
-        internal sealed class __KeenUsesAllocatorAttribute : global::System.Attribute
-        {
-        }
-
-        // A field declared with 'using' in a class or struct body: an allocator.
-        [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
-        internal sealed class __KeenAllocatorAttribute : global::System.Attribute
-        {
         }
         """;
 
-    /// <summary>The attribute that marks an allocator field (without the <c>Attribute</c> suffix).</summary>
-    public const string AllocatorAttributeName = "__KeenAllocator";
-
-    /// <summary>The attribute that marks a <c>uses allocator</c> method (without the <c>Attribute</c> suffix).</summary>
-    public const string UsesAllocatorAttributeName = "__KeenUsesAllocator";
-
-    /// <summary>The prefix of the name an unnamed allocator gets.</summary>
-    public const string UnnamedAllocatorPrefix = "__keenAlloc";
+    /// <summary>The prefix of the local or field a removed <c>using new A(...);</c> desugars to, so the rest of the file binds.</summary>
+    public const string RemovedAllocatorPrefix = "__keenRemoved";
 
     private const string MovePrefix = "global::" + MarkerTypeName + ".Move(";
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
     private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
     private const string NewObjectInPrefix = "global::" + MarkerTypeName + ".NewObjectIn(";
-
-    /// <summary>What <c>heap</c> in <c>new(heap)</c> desugars to.</summary>
-    private const string HeapMarker = "global::" + MarkerTypeName + ".Heap";
-
-    /// <summary>The name of the marker type <see cref="HeapMarker"/> has.</summary>
-    public const string HeapAllocatorTypeName = "HeapAllocator";
 
     /// <summary>Desugars one <c>.ks</c> file.</summary>
     /// <param name="text">The <c>.ks</c> source.</param>
@@ -108,13 +75,13 @@ public static class Desugarer
             var token = tokens[i];
             if (token.IsKind(SyntaxKind.UsingKeyword))
             {
-                DesugarAllocator(tokens, i, enclosing[i] >= 0 && IsTypeBody(tokens, enclosing[i]), ref allocators, edits, diagnostics, source, path);
+                DesugarRemovedUsing(tokens, i, enclosing[i] >= 0 && IsTypeBody(tokens, enclosing[i]), ref allocators, edits, diagnostics, source, path);
                 continue;
             }
 
             if (token.IsKind(SyntaxKind.NewKeyword))
             {
-                DesugarNewIn(tokens, braces, i, edits, source);
+                DesugarNewIn(tokens, braces, i, edits, diagnostics, source, path);
                 continue;
             }
 
@@ -126,7 +93,7 @@ public static class Desugarer
             var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
             if (token.Text == "uses" && next.IsKind(SyntaxKind.IdentifierToken) && next.Text == "allocator" && IsUsesAllocatorClause(tokens, braces, i))
             {
-                DesugarUsesAllocator(tokens, braces, i, edits);
+                RemoveUsesAllocator(tokens, braces, i, edits, diagnostics, source, path);
                 i++;
                 continue;
             }
@@ -273,7 +240,7 @@ public static class Desugarer
     /// <c>global::__KeenMarkers.NewObjectIn(x, new C(args))</c>. Target-typed <c>new(x)</c> followed by a type and
     /// <c>[</c> or <c>(</c> is never C#.
     /// </summary>
-    private static void DesugarNewIn(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, SourceText source)
+    private static void DesugarNewIn(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
     {
         if (i + 1 >= tokens.Length || !tokens[i + 1].IsKind(SyntaxKind.OpenParenToken) || partners[i + 1] < 0)
         {
@@ -317,10 +284,13 @@ public static class Desugarer
             return;
         }
 
-        // new(heap): the GC heap, overriding any allocator in scope ('heap' is contextual here).
+        // new(heap) was the override for scope routing, which is gone: plain 'new' is the GC heap.
         if (close == i + 3 && tokens[i + 2].IsKind(SyntaxKind.IdentifierToken) && tokens[i + 2].ValueText == "heap")
         {
-            edits.Add(new TextEdit(tokens[i + 2].Span, HeapMarker));
+            diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[close].Span.End),
+                "'new(heap)' is plain 'new' now: every 'new' without an allocator allocates on the GC heap, as in C#. Remove '(heap)'."));
+            edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i + 1].SpanStart, tokens[close].Span.End), string.Empty));
+            return;
         }
 
         var gap = TextSpan.FromBounds(tokens[close].SpanStart, tokens[typeStart].SpanStart);
@@ -351,62 +321,67 @@ public static class Desugarer
     }
 
     /// <summary>
-    /// Allocator declarations. In a type body <c>using</c> is never C#: <c>using new A(...);</c> becomes a field
-    /// <c>[global::__KeenAllocator] A __keenAllocN = new A(...);</c>, and <c>using A name ...;</c> becomes
-    /// <c>[global::__KeenAllocator] A name ...;</c>. In a block, <c>using new A(...);</c> becomes
-    /// <c>using var __keenAllocN = new A(...);</c>; everything else there is a C# <c>using</c> and stays.
+    /// Allocation routing, which was removed: <c>using new A(...);</c> in a block or a type body, and <c>using A name ...;</c>
+    /// in a type body (in a block that is a C# using declaration, which stays). Each is KEEN011, saying what to write
+    /// instead, and desugars to a plain local or field so the rest of the file still binds.
     /// </summary>
-    private static void DesugarAllocator(
+    private static void DesugarRemovedUsing(
         SyntaxToken[] tokens, int i, bool inTypeBody, ref int counter, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
     {
         var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
-        if (next.IsKind(SyntaxKind.NewKeyword))
+        if (!next.IsKind(SyntaxKind.NewKeyword))
         {
-            var name = UnnamedAllocatorPrefix + counter.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (!inTypeBody)
+            if (inTypeBody)
             {
-                counter++;
-                edits.Add(new TextEdit(tokens[i].Span, "using var " + name + " ="));
-                return;
+                diagnostics.Add(Error(KeenDiagnostics.KEEN011_UsingNewRemoved, source, path, tokens[i].Span,
+                    "'using' on a field was removed: an allocator field is an ordinary owned field, dropped with its owner. Remove 'using', and write 'new(field) T(...)' or 'new(field) T[n]' at each allocation from it."));
+                edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, next.SpanStart), string.Empty));
             }
 
-            // The type: the tokens between 'new' and the '(' of the arguments.
-            var depth = 0;
-            var open = -1;
-            for (var j = i + 2; j < tokens.Length && !tokens[j].IsKind(SyntaxKind.SemicolonToken); j++)
-            {
-                if (tokens[j].IsKind(SyntaxKind.LessThanToken))
-                {
-                    depth++;
-                }
-                else if (tokens[j].IsKind(SyntaxKind.GreaterThanToken))
-                {
-                    depth--;
-                }
-                else if (tokens[j].IsKind(SyntaxKind.OpenParenToken) && depth == 0)
-                {
-                    open = j;
-                    break;
-                }
-            }
-
-            if (open <= i + 2)
-            {
-                diagnostics.Add(Error(KeenDiagnostics.KEEN001_Syntax, source, path, TextSpan.FromBounds(tokens[i].SpanStart, next.Span.End),
-                    "An allocator declaration is 'using new Allocator(...);' or 'using Allocator name = new(...);'."));
-                return;
-            }
-
-            counter++;
-            var type = source.ToString(TextSpan.FromBounds(tokens[i + 2].SpanStart, tokens[open - 1].Span.End));
-            edits.Add(new TextEdit(tokens[i].Span, "[global::" + AllocatorAttributeName + "] " + type + " " + name + " ="));
             return;
         }
 
-        if (inTypeBody)
+        // The type: the tokens between 'new' and the '(' of the arguments.
+        var depth = 0;
+        var open = -1;
+        for (var j = i + 2; j < tokens.Length && !tokens[j].IsKind(SyntaxKind.SemicolonToken); j++)
         {
-            edits.Add(new TextEdit(tokens[i].Span, "[global::" + AllocatorAttributeName + "]"));
+            if (tokens[j].IsKind(SyntaxKind.LessThanToken))
+            {
+                depth++;
+            }
+            else if (tokens[j].IsKind(SyntaxKind.GreaterThanToken))
+            {
+                depth--;
+            }
+            else if (tokens[j].IsKind(SyntaxKind.OpenParenToken) && depth == 0)
+            {
+                open = j;
+                break;
+            }
         }
+
+        var type = open > i + 2 ? source.ToString(TextSpan.FromBounds(tokens[i + 2].SpanStart, tokens[open - 1].Span.End)) : "Arena";
+        var span = TextSpan.FromBounds(tokens[i].SpanStart, next.Span.End);
+        var name = RemovedAllocatorPrefix + counter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!inTypeBody)
+        {
+            diagnostics.Add(Error(KeenDiagnostics.KEEN011_UsingNewRemoved, source, path, span,
+                $"'using new' was removed: a plain 'new' no longer allocates from a scope's allocator. Declare the allocator as a local, 'var alloc = new {type}(...);', and write 'new(alloc) T(...)' or 'new(alloc) T[n]' at each allocation from it. It drops at the end of the block like any owned local."));
+            counter++;
+            edits.Add(new TextEdit(tokens[i].Span, "var " + name + " ="));
+            return;
+        }
+
+        diagnostics.Add(Error(KeenDiagnostics.KEEN011_UsingNewRemoved, source, path, span,
+            $"Class-scoped 'using new' was removed: a plain 'new' no longer allocates from the class's allocator. Declare the allocator as a field, 'private {type} alloc = new(...);', and write 'new(alloc) T(...)' or 'new(alloc) T[n]' at each allocation from it. It drops with its owner."));
+        if (open <= i + 2)
+        {
+            return;
+        }
+
+        counter++;
+        edits.Add(new TextEdit(tokens[i].Span, type + " " + name + " ="));
     }
 
     /// <summary>
@@ -455,41 +430,14 @@ public static class Desugarer
     }
 
     /// <summary>
-    /// <c>R M(...) uses allocator</c>: the two words go, and <c>[global::__KeenUsesAllocator]</c> goes before the method's
-    /// first modifier (after its attributes), so the binder sees the method as it is and the lowering knows it allocates
-    /// from its caller's allocator. Both edits stay on their own lines.
+    /// <c>R M(...) uses allocator</c>, which was removed: KEEN012, saying what to write instead. The two words go, so the
+    /// rest of the file still binds.
     /// </summary>
-    private static void DesugarUsesAllocator(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits)
+    private static void RemoveUsesAllocator(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, List<Diagnostic> diagnostics, SourceText source, string path)
     {
-        var name = MethodName(tokens, partners[i - 1]);
-
-        // Back from the name to the token after the previous member or statement: ';', '{', '}', or the ']' of an
-        // attribute list (an array rank in the return type, 'int[] M()', is skipped).
-        var start = name;
-        for (var j = name - 1; j >= 0; j--)
-        {
-            var kind = tokens[j].Kind();
-            if (kind is SyntaxKind.SemicolonToken or SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken)
-            {
-                break;
-            }
-
-            if (kind == SyntaxKind.CloseBracketToken && partners[j] >= 0)
-            {
-                var before = partners[j] - 1;
-                if (before < 0 || tokens[before].Kind() is SyntaxKind.SemicolonToken or SyntaxKind.OpenBraceToken
-                    or SyntaxKind.CloseBraceToken or SyntaxKind.CloseBracketToken)
-                {
-                    break;   // an attribute list: the declaration starts after it
-                }
-
-                j = partners[j];
-            }
-
-            start = j;
-        }
-
-        edits.Add(new TextEdit(new TextSpan(tokens[start].SpanStart, 0), "[global::" + UsesAllocatorAttributeName + "] "));
+        var name = tokens[MethodName(tokens, partners[i - 1])].ValueText;
+        diagnostics.Add(Error(KeenDiagnostics.KEEN012_UsesAllocatorRemoved, source, path, TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End),
+            $"'uses allocator' was removed: it was a hidden parameter. Add the allocator as a parameter, '{name}<TArena>(ref TArena arena, ...) where TArena : struct, IArena', write 'new(arena) C(...)' in the body, and pass 'ref arena' at each call."));
         edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i - 1].Span.End, tokens[i + 1].Span.End), string.Empty));
     }
 

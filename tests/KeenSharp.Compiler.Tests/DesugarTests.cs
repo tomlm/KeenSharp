@@ -29,19 +29,38 @@ public class DesugarTests
     public void Move_And_Take(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
 
+    /// <summary>
+    /// Allocation routing was removed: a leftover <c>using new A(...);</c> (in a block or a type body) or <c>using A name</c>
+    /// in a type body is KEEN011, whose message is the fix, and desugars to a plain local or field so the file still binds.
+    /// </summary>
     [Theory]
-    // In a class or struct body, 'using' declares an allocator field.
-    [InlineData("class C { using new Pool<int>(4, 8); }", "class C { [global::__KeenAllocator] Pool<int> __keenAlloc0 = new Pool<int>(4, 8); }")]
-    [InlineData("struct S { using Pool<int> pool; }", "struct S { [global::__KeenAllocator] Pool<int> pool; }")]
-    [InlineData("[A(1)] public sealed class C : I { using Pool<byte> p = new(1); }", "[A(1)] public sealed class C : I { [global::__KeenAllocator] Pool<byte> p = new(1); }")]
-    // In a block, the unnamed form becomes a using declaration; the named one already is one.
-    [InlineData("void M() { using new Pool<int>(4); }", "void M() { using var __keenAlloc0 = new Pool<int>(4); }")]
-    [InlineData("void M() where T : class { using Pool<int> p = new(4); }", "void M() where T : class { using Pool<int> p = new(4); }")]
+    [InlineData("void M() { using new Pool<int>(4); }", "void M() { var __keenRemoved0 = new Pool<int>(4); }", "using new", "Declare the allocator as a local, 'var alloc = new Pool<int>(...);'")]
+    [InlineData("class C { using new Pool<int>(4, 8); }", "class C { Pool<int> __keenRemoved0 = new Pool<int>(4, 8); }", "using new", "Declare the allocator as a field, 'private Pool<int> alloc = new(...);'")]
+    [InlineData("struct S { using Pool<int> pool; }", "struct S { Pool<int> pool; }", "using", "Remove 'using', and write 'new(field) T(...)'")]
+    [InlineData("[A(1)] public sealed class C : I { using Pool<byte> p = new(1); }", "[A(1)] public sealed class C : I { Pool<byte> p = new(1); }", "using", "an allocator field is an ordinary owned field")]
+    public void Using_New_Is_KEEN011_With_The_Fix(string keen, string expected, string at, string message)
+    {
+        var result = Desugarer.Desugar(keen, "Test.ks");
+        Assert.Equal(expected, result.Text);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("KEEN011", diagnostic.Id);
+        Assert.Contains(message, diagnostic.GetMessage());
+        Assert.Equal(keen.IndexOf(at), diagnostic.Location.GetLineSpan().StartLinePosition.Character);
+    }
+
+    [Theory]
+    // A using declaration in a block is C#, allocator or not: C# disposes it (and Keen# would drop it anyway).
+    [InlineData("void M() where T : class { using Pool<int> p = new(4); }")]
+    [InlineData("void M() { using var arena = new Arena(); }")]
     // Using directives and statements are untouched.
-    [InlineData("using System; namespace N { using X = Y; }", "using System; namespace N { using X = Y; }")]
-    [InlineData("void M() { using (var s = Open()) { } using var t = Open(); }", "void M() { using (var s = Open()) { } using var t = Open(); }")]
-    public void Allocator_Declarations(string keen, string expected)
-        => Assert.Equal(expected, Desugar(keen));
+    [InlineData("using System; namespace N { using X = Y; }")]
+    [InlineData("void M() { using (var s = Open()) { } using var t = Open(); }")]
+    public void CSharp_Using_Is_Untouched(string keen)
+    {
+        var result = Desugarer.Desugar(keen, "Test.ks");
+        Assert.Equal(keen, result.Text);
+        Assert.Empty(result.Diagnostics);
+    }
 
     [Theory]
     [InlineData("var a = new(pool) byte[n];", "var a = global::__KeenMarkers.NewIn(pool, new byte[n]);")]
@@ -54,23 +73,34 @@ public class DesugarTests
     public void New_From_An_Allocator(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
 
+    /// <summary><c>uses allocator</c> was removed: KEEN012, whose message is the fix (an allocator parameter); the words go.</summary>
     [Theory]
-    [InlineData("static Node Make(int d) uses allocator => new Node(d);", "[global::__KeenUsesAllocator] static Node Make(int d) => new Node(d);")]
-    [InlineData("[Pure] public int[] Make<T>(T d) uses allocator where T : struct { }", "[Pure] [global::__KeenUsesAllocator] public int[] Make<T>(T d) where T : struct { }")]
-    [InlineData("class C { int x; Node M() uses allocator; }", "class C { int x; [global::__KeenUsesAllocator] Node M(); }")]
-    [InlineData("void Run() { var a = 1; Node Make() uses allocator { return new Node(a); } }", "void Run() { var a = 1; [global::__KeenUsesAllocator] Node Make() { return new Node(a); } }")]
-    // 'uses' elsewhere is an identifier.
-    [InlineData("var uses = 1; Count(uses, allocator);", "var uses = 1; Count(uses, allocator);")]
-    public void Uses_Allocator(string keen, string expected)
-        => Assert.Equal(expected, Desugar(keen));
+    [InlineData("static Node Make(int d) uses allocator => new Node(d);", "static Node Make(int d) => new Node(d);", "Make<TArena>(ref TArena arena, ...)")]
+    [InlineData("[Pure] public int[] Make<T>(T d) uses allocator where T : struct { }", "[Pure] public int[] Make<T>(T d) where T : struct { }", "where TArena : struct, IArena")]
+    [InlineData("class C { int x; Node M() uses allocator; }", "class C { int x; Node M(); }", "pass 'ref arena' at each call")]
+    [InlineData("void Run() { var a = 1; Node Make() uses allocator { return new Node(a); } }", "void Run() { var a = 1; Node Make() { return new Node(a); } }", "write 'new(arena) C(...)'")]
+    public void Uses_Allocator_Is_KEEN012_With_The_Fix(string keen, string expected, string message)
+    {
+        var result = Desugarer.Desugar(keen, "Test.ks");
+        Assert.Equal(expected, result.Text);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("KEEN012", diagnostic.Id);
+        Assert.Contains(message, diagnostic.GetMessage());
+        Assert.Equal(keen.IndexOf("uses allocator"), diagnostic.Location.GetLineSpan().StartLinePosition.Character);
+    }
 
     [Fact]
-    public void Uses_Allocator_On_Its_Own_Line_Keeps_The_Lines()
+    public void Uses_As_An_Identifier_Is_Untouched()
+        => Assert.Equal("var uses = 1; Count(uses, allocator);", Desugar("var uses = 1; Count(uses, allocator);"));
+
+    [Fact]
+    public void New_Heap_Is_KEEN001_And_Becomes_Plain_New()
     {
-        const string keen = "class C\n{\n    public static Node Make(int d) uses allocator\n        => new Node(d);\n}\n";
-        var text = Desugar(keen);
-        Assert.Equal(keen.Split('\n').Length, text.Split('\n').Length);
-        Assert.Equal("class C\n{\n    [global::__KeenUsesAllocator] public static Node Make(int d)\n        => new Node(d);\n}\n", text);
+        var result = Desugarer.Desugar("var n = new(heap) Node(1);", "Test.ks");
+        Assert.Equal("var n = new Node(1);", result.Text);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("KEEN001", diagnostic.Id);
+        Assert.Contains("plain 'new'", diagnostic.GetMessage());
     }
 
     /// <summary>
@@ -158,7 +188,6 @@ public class DesugarTests
     [InlineData("Send(move new Frame());", "move new", "A temporary")]
     [InlineData("var x = take this;", "take this", "[ConsumesThis]")]
     [InlineData("Send(move this);", "move this", "[ConsumesThis]")]
-    [InlineData("class C { using new; }", "using", "An allocator declaration")]
     [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "write '[ConsumesThis] public R M(...)'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
     {
