@@ -1,18 +1,18 @@
-using CellBuffer.Pooled;
+using CellBuffer.NativePooled;
 using CellBuffer.Tests.Infrastructure;
 using KeenSharp.Testing;
 
 namespace CellBuffer.Tests;
 
 /// <summary>
-/// The pooled terminal makes no GC allocations either: taking and returning leases happens in native memory,
+/// The native-pooled terminal makes no GC allocations either: taking and returning leases happens in native memory,
 /// including on the region scrolls where it returns a line and takes a new one, as the baseline allocates one.
 /// </summary>
-public class PooledAllocationTests
+public class NativePooledAllocationTests
 {
     private static readonly AttributeData Red = new(1, 257, 0);
 
-    private static PooledTerminal NewTerminal(int scrollback = 1000) => new(80, 24, scrollback);
+    private static NativePooledTerminal NewTerminal(int scrollback = 1000) => new(80, 24, scrollback);
 
     [Fact]
     public void Print_With_Wrap_And_Scroll_Does_Not_Allocate()
@@ -20,7 +20,7 @@ public class PooledAllocationTests
         var terminal = NewTerminal();
         try
         {
-            AllocAssert.Zero(ref terminal, static (ref PooledTerminal t) => t.Print("The quick brown fox jumps over the lazy dog. 0123456789 "u8, Red));
+            AllocAssert.Zero(ref terminal, static (ref NativePooledTerminal t) => t.Print("The quick brown fox jumps over the lazy dog. 0123456789 "u8, Red));
         }
         finally
         {
@@ -34,7 +34,7 @@ public class PooledAllocationTests
         var terminal = NewTerminal(scrollback: 30);
         try
         {
-            AllocAssert.Zero(ref terminal, static (ref PooledTerminal t) => t.ScrollUp(5));
+            AllocAssert.Zero(ref terminal, static (ref NativePooledTerminal t) => t.ScrollUp(5));
             Assert.True(terminal.TrimmedLines > 0);
             Assert.Equal(terminal.Length, terminal.LeasesInUse);
         }
@@ -51,7 +51,7 @@ public class PooledAllocationTests
         try
         {
             terminal.SetScrollRegion(2, 20);
-            AllocAssert.Zero(ref terminal, static (ref PooledTerminal t) =>
+            AllocAssert.Zero(ref terminal, static (ref NativePooledTerminal t) =>
             {
                 t.ScrollUp(3);
                 t.ScrollDown(2);
@@ -70,7 +70,7 @@ public class PooledAllocationTests
         var terminal = NewTerminal();
         try
         {
-            AllocAssert.Zero(ref terminal, static (ref PooledTerminal t) =>
+            AllocAssert.Zero(ref terminal, static (ref NativePooledTerminal t) =>
             {
                 t.Resize(200, 50);
                 t.Resize(80, 24);
@@ -86,13 +86,13 @@ public class PooledAllocationTests
     [Fact]
     public void Dispose_Returns_Every_Lease_And_Frees_The_Pool()
     {
-        var before = PooledTerminal.LiveCount;
-        using (Buffers.Create(Buffers.Pooled, 10, 5, 5))
+        var before = NativePooledTerminal.LiveCount;
+        using (Buffers.Create(Buffers.NativePooled, 10, 5, 5))
         {
-            Assert.Equal(before + 1, PooledTerminal.LiveCount);
+            Assert.Equal(before + 1, NativePooledTerminal.LiveCount);
         }
 
-        Assert.Equal(before, PooledTerminal.LiveCount);
+        Assert.Equal(before, NativePooledTerminal.LiveCount);
 
         var terminal = NewTerminal();
         terminal.Dispose();

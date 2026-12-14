@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// The default heap tier: each block allocated and freed on its own, through

@@ -1,4 +1,4 @@
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// A source of raw native memory: the one shape every Keen# allocator kind (heap, arena, pool) presents, so
@@ -20,7 +20,7 @@ public unsafe interface IAllocator
 {
     /// <summary>
     /// Whether <see cref="Free"/> gives a block's memory back. False for an allocator that frees everything at once
-    /// (an <see cref="Arena"/>), where <see cref="Free"/> does nothing and memory goes back on reset or dispose.
+    /// (an <see cref="NativeArena"/>), where <see cref="Free"/> does nothing and memory goes back on reset or dispose.
     /// </summary>
     bool FreesIndividually { get; }
 

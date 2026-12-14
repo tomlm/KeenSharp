@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// Typed allocation over any <see cref="IAllocator"/>: what Keen#'s <c>new(x) T()</c> lowers to for an unmanaged
@@ -33,7 +33,7 @@ public static unsafe class Allocator
 
     /// <summary>
     /// Frees a value from <see cref="New{T, TAlloc}"/>. Null is ignored; for an allocator that doesn't free
-    /// individually (an <see cref="Arena"/>) this does nothing and the memory goes back with the allocator.
+    /// individually (an <see cref="NativeArena"/>) this does nothing and the memory goes back with the allocator.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Drop<T, TAlloc>(ref TAlloc allocator, T* value)

@@ -4,8 +4,10 @@ using System.Runtime.CompilerServices;
 namespace KeenSharp;
 
 /// <summary>
-/// Run-time checks behind the allocators, for what static analysis can't see: memory going back to a
-/// <see cref="Pool{T}"/> or an <see cref="Arena"/> is poisoned, and disposing a pool with leases still out throws.
+/// Run-time checks behind the allocators, for what static analysis can't see: memory going back to a pool or an
+/// arena is poisoned, and disposing a pool with leases still out throws. One switch covers the managed allocators here
+/// (<c>Pool&lt;T&gt;</c>, <c>Arena</c>) and the native ones in KeenSharp.Native (<c>NativePool&lt;T&gt;</c>,
+/// <c>NativeArena</c>).
 /// </summary>
 /// <remarks>
 /// Off unless the <see cref="SwitchName"/> AppContext switch is set (for example

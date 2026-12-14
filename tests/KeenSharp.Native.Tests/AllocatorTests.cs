@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace KeenSharp.Core.Tests;
+namespace KeenSharp.Native.Tests;
 
 public unsafe class AllocatorTests
 {
@@ -41,8 +41,8 @@ public unsafe class AllocatorTests
     public void Alignment_Must_Be_A_Power_Of_Two(int alignment)
     {
         Assert.Throws<ArgumentException>(() => { var heap = new NativeHeap(); heap.Allocate(8, (nuint)alignment); });
-        Assert.Throws<ArgumentException>(() => { using var arena = new Arena(); arena.Allocate(8, (nuint)alignment); });
-        Assert.Throws<ArgumentException>(() => { using var pool = new Pool<long>(1); pool.Allocate(8, (nuint)alignment); });
+        Assert.Throws<ArgumentException>(() => { using var arena = new NativeArena(); arena.Allocate(8, (nuint)alignment); });
+        Assert.Throws<ArgumentException>(() => { using var pool = new NativePool<long>(1); pool.Allocate(8, (nuint)alignment); });
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public unsafe class AllocatorTests
     public void Arena_Through_The_Interface_Bumps_And_Ignores_Free()
     {
         // Not `using var`: a using local is read-only and can't be passed by ref.
-        var arena = new Arena(chunkSize: 256);
+        var arena = new NativeArena(chunkSize: 256);
         try
         {
             Assert.False(arena.FreesIndividually);
@@ -88,7 +88,7 @@ public unsafe class AllocatorTests
             arena.Free(a); // a no-op: nothing is given back until Reset
             Assert.Equal(allocated, arena.Allocated);
 
-            var x = Allocator.New<long, Arena>(ref arena);
+            var x = Allocator.New<long, NativeArena>(ref arena);
             *x = 42;
             Allocator.Drop(ref arena, x);
             Assert.Equal(42, *x); // still arena memory until Reset
@@ -105,7 +105,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Arena_Honors_Large_Alignments_Across_Chunks()
     {
-        using var arena = new Arena(chunkSize: 128);
+        using var arena = new NativeArena(chunkSize: 128);
         for (var i = 0; i < 20; i++)
         {
             var block = (byte*)arena.Allocate((nuint)(10 + i * 7), 256);
@@ -121,7 +121,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Arena_Allocations_Are_Zeroed_After_Reset()
     {
-        using var arena = new Arena(chunkSize: 256);
+        using var arena = new NativeArena(chunkSize: 256);
         var first = (byte*)arena.Allocate(64, 16);
         new Span<byte>(first, 64).Fill(0xEE);
         arena.Reset();
@@ -133,7 +133,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Pool_Through_The_Interface_Hands_Out_Whole_Zeroed_Slots()
     {
-        var pool = new Pool<int>(capacity: 2, slotLength: 5);
+        var pool = new NativePool<int>(capacity: 2, slotLength: 5);
         try
         {
             Assert.True(pool.FreesIndividually);
@@ -145,7 +145,7 @@ public unsafe class AllocatorTests
             pool.Free(a);
             Assert.Equal(0, pool.InUse);
 
-            var p = Allocator.New<Point, Pool<int>>(ref pool);
+            var p = Allocator.New<Point, NativePool<int>>(ref pool);
             Assert.True((byte*)p == a); // the same slot, zeroed again
             Assert.Equal(default, *p);
             Assert.All(new Span<byte>(p, 32).ToArray(), v => Assert.Equal(0, v));
@@ -161,7 +161,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Pool_Rejects_Requests_That_Do_Not_Fit_A_Slot()
     {
-        using var pool = new Pool<int>(capacity: 2, slotLength: 4);
+        using var pool = new NativePool<int>(capacity: 2, slotLength: 4);
         Assert.Throws<ArgumentException>(() => pool.Allocate(17, 16));
         Assert.Throws<ArgumentException>(() => pool.Allocate(16, 32));
         Assert.Equal(0, pool.InUse);
@@ -170,7 +170,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Pool_Free_Checks_The_Block_And_Catches_Double_Free()
     {
-        using var pool = new Pool<long>(capacity: 2, slotLength: 2);
+        using var pool = new NativePool<long>(capacity: 2, slotLength: 2);
         var a = (byte*)pool.Allocate(16, 8);
         Assert.Throws<ArgumentException>(() => pool.Free(a + 8));
         Assert.Throws<ArgumentException>(() => { long local = 0; pool.Free(&local); });
@@ -182,7 +182,7 @@ public unsafe class AllocatorTests
     [Fact]
     public void Pool_Raw_Blocks_And_Leases_Share_Slots()
     {
-        using var pool = new Pool<int>(capacity: 2);
+        using var pool = new NativePool<int>(capacity: 2);
         var block = pool.Allocate(4, 4);
         using var lease = pool.New();
         Assert.Equal(2, pool.InUse);
@@ -196,8 +196,8 @@ public unsafe class AllocatorTests
     public void Generic_Allocation_Makes_No_GC_Allocations()
     {
         var heap = new NativeHeap();
-        var arena = new Arena(chunkSize: 4096);
-        var pool = new Pool<Point>(capacity: 4);
+        var arena = new NativeArena(chunkSize: 4096);
+        var pool = new NativePool<Point>(capacity: 4);
         try
         {
             Cycle(ref heap, ref arena, ref pool);
@@ -216,7 +216,7 @@ public unsafe class AllocatorTests
             arena.Dispose();
         }
 
-        static void Cycle(ref NativeHeap heap, ref Arena arena, ref Pool<Point> pool)
+        static void Cycle(ref NativeHeap heap, ref NativeArena arena, ref NativePool<Point> pool)
         {
             Churn(ref heap);
             Churn(ref arena);

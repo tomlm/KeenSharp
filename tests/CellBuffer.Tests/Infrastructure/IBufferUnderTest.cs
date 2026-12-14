@@ -51,19 +51,19 @@ public static class Buffers
 {
     public const string Baseline = "Baseline";
     public const string NoGC = "NoGC";
-    public const string Pooled = "Pooled";
+    public const string NativePooled = "NativePooled";
 
     /// <summary>Every implementation: the baseline and both rewrites.</summary>
-    public static TheoryData<string> Both => new() { Baseline, NoGC, Pooled };
+    public static TheoryData<string> Both => new() { Baseline, NoGC, NativePooled };
 
     /// <summary>The rewrites, each checked against the baseline.</summary>
-    public static readonly string[] Rewrites = [NoGC, Pooled];
+    public static readonly string[] Rewrites = [NoGC, NativePooled];
 
     public static IBufferUnderTest Create(string name, int cols, int rows, int scrollback) => name switch
     {
         Baseline => new BaselineBuffer(cols, rows, scrollback),
         NoGC => new NoGCBuffer(cols, rows, scrollback),
-        Pooled => new PooledBuffer(cols, rows, scrollback),
+        NativePooled => new NativePooledBuffer(cols, rows, scrollback),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -216,14 +216,14 @@ internal sealed class NoGCBuffer : IBufferUnderTest
     public void Dispose() => _grid.Dispose();
 }
 
-internal sealed class PooledBuffer : IBufferUnderTest
+internal sealed class NativePooledBuffer : IBufferUnderTest
 {
-    private Pooled.PooledTerminal _terminal;
+    private NativePooled.NativePooledTerminal _terminal;
 
-    public PooledBuffer(int cols, int rows, int scrollback) => _terminal = new Pooled.PooledTerminal(cols, rows, scrollback);
+    public NativePooledBuffer(int cols, int rows, int scrollback) => _terminal = new NativePooled.NativePooledTerminal(cols, rows, scrollback);
 
-    public ref Pooled.PooledTerminal Terminal => ref _terminal;
-    public string Name => Buffers.Pooled;
+    public ref NativePooled.NativePooledTerminal Terminal => ref _terminal;
+    public string Name => Buffers.NativePooled;
     public int Cols => _terminal.Cols;
     public int Rows => _terminal.Rows;
     public int Length => _terminal.Length;
@@ -243,11 +243,11 @@ internal sealed class PooledBuffer : IBufferUnderTest
         set => _terminal.ViewportY = value;
     }
 
-    public void SetEraseAttributes(int fg, int bg, int extended) => _terminal.EraseAttributes = new Pooled.AttributeData(fg, bg, extended);
+    public void SetEraseAttributes(int fg, int bg, int extended) => _terminal.EraseAttributes = new NativePooled.AttributeData(fg, bg, extended);
     public void Print(string ascii, int fg = 256, int bg = 257, int extended = 0)
-        => _terminal.Print(Encoding.ASCII.GetBytes(ascii), new Pooled.AttributeData(fg, bg, extended));
+        => _terminal.Print(Encoding.ASCII.GetBytes(ascii), new NativePooled.AttributeData(fg, bg, extended));
     public void SetCell(int x, int y, int codePoint, int width)
-        => _terminal.SetCell(x, y, new Pooled.BufferCell(codePoint, width, Pooled.AttributeData.Default));
+        => _terminal.SetCell(x, y, new NativePooled.BufferCell(codePoint, width, NativePooled.AttributeData.Default));
     public void LineFeed(bool isWrapped = false) => _terminal.LineFeed(isWrapped);
     public void CarriageReturn() => _terminal.CarriageReturn();
     public void SetCursor(int x, int y) => _terminal.SetCursor(x, y);

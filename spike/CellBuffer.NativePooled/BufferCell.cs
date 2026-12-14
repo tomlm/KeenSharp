@@ -1,7 +1,7 @@
 // Copy of CellBuffer.Baseline/BufferCell.cs (itself trimmed from XTerm.NET, MIT, Copyright (c) 2025 Tom Laird-McConnell).
 using System;
 
-namespace CellBuffer.Pooled;
+namespace CellBuffer.NativePooled;
 
 /// <summary>One cell of the terminal grid.</summary>
 public struct BufferCell : IEquatable<BufferCell>

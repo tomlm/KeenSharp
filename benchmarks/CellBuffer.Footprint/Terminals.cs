@@ -1,7 +1,7 @@
 using System;
 using B = CellBuffer.Baseline;
 using N = CellBuffer.NoGC;
-using P = CellBuffer.Pooled;
+using NP = CellBuffer.NativePooled;
 
 namespace CellBuffer.Footprint;
 
@@ -76,13 +76,13 @@ internal struct NoGCTerminal(int cols, int rows, int scrollback) : ITerminal
     public void Dispose() => _grid.Dispose();
 }
 
-internal struct PooledTerminal(int cols, int rows, int scrollback) : ITerminal
+internal struct NativePooledTerminal(int cols, int rows, int scrollback) : ITerminal
 {
-    private P.PooledTerminal _terminal = new(cols, rows, scrollback);
+    private NP.NativePooledTerminal _terminal = new(cols, rows, scrollback);
 
     public readonly int Rows => _terminal.Rows;
 
-    public void Print(ReadOnlySpan<byte> ascii) => _terminal.Print(ascii, P.AttributeData.Default);
+    public void Print(ReadOnlySpan<byte> ascii) => _terminal.Print(ascii, NP.AttributeData.Default);
 
     public void ScrollUp(int lines) => _terminal.ScrollUp(lines);
 

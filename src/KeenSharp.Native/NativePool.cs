@@ -3,11 +3,11 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Patina;
 
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// A fixed number of fixed-length slots of <typeparamref name="T"/> in native memory. <see cref="New"/> hands out
-/// a slot as a <see cref="Lease{T}"/>, and disposing the lease returns the slot. Nothing it does touches the GC heap.
+/// a slot as a <see cref="NativeLease{T}"/>, and disposing the lease returns the slot. Nothing it does touches the GC heap.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,7 +25,7 @@ namespace KeenSharp;
 /// </remarks>
 /// <typeparam name="T">The element type of a slot.</typeparam>
 [Owned]
-public unsafe struct Pool<T> : IAllocator, IDisposable
+public unsafe struct NativePool<T> : IAllocator, IDisposable
     where T : unmanaged
 {
     [Owns]
@@ -34,7 +34,7 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
     /// <summary>Creates a pool of <paramref name="capacity"/> slots, each <paramref name="slotLength"/> elements long.</summary>
     /// <param name="capacity">The number of slots; the most leases that can be out at once.</param>
     /// <param name="slotLength">The elements in each slot: 1 for one value, or a buffer size such as 4096.</param>
-    public Pool(int capacity, int slotLength = 1)
+    public NativePool(int capacity, int slotLength = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotLength);
@@ -63,7 +63,7 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
     /// <exception cref="InvalidOperationException">Every slot is in use.</exception>
     // AllocatedFrom: the lease is owned, and Patina reports it outliving this pool (PAT025).
     [return: AllocatedFrom]
-    public readonly Lease<T> New()
+    public readonly NativeLease<T> New()
     {
         if (!TryNew(out var lease))
         {
@@ -74,7 +74,7 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
     }
 
     /// <summary>Takes a free slot, zeroed, as a lease, or returns false when every slot is in use.</summary>
-    public readonly bool TryNew([OwnsWhen(true)] out Lease<T> lease)
+    public readonly bool TryNew([OwnsWhen(true)] out NativeLease<T> lease)
     {
         ThrowIfDisposed();
         var slot = PoolState.Take(_state);
@@ -86,7 +86,7 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
 
         var data = (T*)PoolState.SlotAddress(_state, slot);
         new Span<T>(data, _state->SlotLength).Clear();
-        lease = new Lease<T>(_state, slot, data);
+        lease = new NativeLease<T>(_state, slot, data);
         return true;
     }
 
@@ -163,27 +163,27 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
         }
     }
 
-    private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(Pool<T>));
+    private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(NativePool<T>));
 
     // Panics: formatting the message allocates, which is fine on the way out.
     [AllowGC("panic message")]
     private static void ThrowExhausted(int capacity)
-        => throw new InvalidOperationException($"All {capacity} slots of the Pool<{typeof(T).Name}> are in use.");
+        => throw new InvalidOperationException($"All {capacity} slots of the NativePool<{typeof(T).Name}> are in use.");
 
     [AllowGC("panic message")]
     private static void ThrowDoesNotFit(nuint size, nuint alignment, int slotBytes)
         => throw new ArgumentException(
-            $"A block of {size} bytes aligned to {alignment} doesn't fit a {slotBytes}-byte, 16-aligned slot of the Pool<{typeof(T).Name}>.",
+            $"A block of {size} bytes aligned to {alignment} doesn't fit a {slotBytes}-byte, 16-aligned slot of the NativePool<{typeof(T).Name}>.",
             nameof(size));
 
     [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
-            $"A Pool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
+            $"A NativePool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");
 }
 
 /// <summary>
-/// A slot taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New"/>. It remembers its pool, so disposing it returns the slot wherever the
+/// A slot taken from a <see cref="NativePool{T}"/> by <see cref="NativePool{T}.New"/>. It remembers its pool, so disposing it returns the slot wherever the
 /// lease has been moved to. Returning a slot twice throws.
 /// </summary>
 /// <remarks>
@@ -192,7 +192,7 @@ public unsafe struct Pool<T> : IAllocator, IDisposable
 /// </remarks>
 /// <typeparam name="T">The element type of the slot.</typeparam>
 [Owned]
-public unsafe struct Lease<T> : IDisposable
+public unsafe struct NativeLease<T> : IDisposable
     where T : unmanaged
 {
     // Borrowed: the pool owns its state, a lease only points back at it to return its slot.
@@ -200,7 +200,7 @@ public unsafe struct Lease<T> : IDisposable
     private T* _data;
     private int _slot;
 
-    internal Lease(PoolState* pool, int slot, T* data)
+    internal NativeLease(PoolState* pool, int slot, T* data)
     {
         _pool = pool;
         _slot = slot;

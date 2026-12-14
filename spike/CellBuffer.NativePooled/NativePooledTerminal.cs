@@ -1,14 +1,14 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
-using KeenSharp;
+using KeenSharp.Native;
 using Patina;
 
-namespace CellBuffer.Pooled;
+namespace CellBuffer.NativePooled;
 
 /// <summary>
 /// The terminal's screen plus scrollback in the baseline's shape (a ring of lines), with every line a
-/// <see cref="Lease{T}"/> from a <see cref="Pool{T}"/> instead of a GC object.
+/// <see cref="NativeLease{T}"/> from a <see cref="NativePool{T}"/> instead of a GC object.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,23 +16,24 @@ namespace CellBuffer.Pooled;
 /// </para>
 /// <code>
 /// class Line { BufferCell[cols] cells; bool wrapped; ... }
-/// class TerminalBuffer { using new Pool&lt;Line&gt;(capacity, cols); Ring&lt;Line&gt; lines; ... }
+/// class TerminalBuffer { using new NativePool&lt;Line&gt;(capacity, cols); Ring&lt;Line&gt; lines; ... }
 /// </code>
 /// <para>
 /// Where the baseline writes <c>new BufferLine(cols)</c>, this calls <c>pool.New()</c>. Where the baseline lets a line go to
 /// the GC, this disposes the lease, which returns the slot. A full-screen scroll at capacity reuses the evicted line,
-/// as the baseline does. Slots have a fixed length, so a resize past the slot width takes every line from a new pool:
+/// as the baseline does. Slots have a fixed length and may be longer than lines, so only a resize past the slot width
+/// (or past the slot count) takes every line from a new pool:
 /// the equivalent of the baseline allocating a new array per line.
 /// </para>
 /// </remarks>
 [Owned]
-public unsafe struct PooledTerminal : IDisposable
+public unsafe struct NativePooledTerminal : IDisposable
 {
     private static int s_live;
 
     // Declared before the lines: leases are returned before their pool goes (Dispose frees in that order).
     [Owns]
-    private Pool<BufferCell> _pool;
+    private NativePool<BufferCell> _pool;
 
     [Owns]
     private Line* _lines;
@@ -52,7 +53,7 @@ public unsafe struct PooledTerminal : IDisposable
     private int _scrollBottom;
     private long _trimmedLines;
 
-    public PooledTerminal(int cols, int rows, int scrollback)
+    public NativePooledTerminal(int cols, int rows, int scrollback)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cols);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rows);
@@ -64,7 +65,7 @@ public unsafe struct PooledTerminal : IDisposable
         EraseAttributes = AttributeData.Default;
         _capacity = rows + scrollback;
         _width = cols;
-        _pool = new Pool<BufferCell>(_capacity, cols);
+        _pool = new NativePool<BufferCell>(_capacity, cols);
         _lines = (Line*)NativeMemory.AllocZeroed((nuint)_capacity, (nuint)sizeof(Line));
         Interlocked.Increment(ref s_live);
 
@@ -441,7 +442,7 @@ public unsafe struct PooledTerminal : IDisposable
     /// <summary>A line: its cells (a lease from the pool) and its flags. The baseline's BufferLine, unboxed.</summary>
     private struct Line
     {
-        public Lease<BufferCell> Cells;
+        public NativeLease<BufferCell> Cells;
         public long Version;
         public bool IsWrapped;
         public bool HasWideCells;
@@ -536,7 +537,7 @@ public unsafe struct PooledTerminal : IDisposable
     {
         var count = Math.Min(_length, capacity);
         var first = _length - count;
-        var pool = new Pool<BufferCell>(capacity, width);
+        var pool = new NativePool<BufferCell>(capacity, width);
         var lines = (Line*)NativeMemory.AllocZeroed((nuint)capacity, (nuint)sizeof(Line));
         var copy = Math.Min(_width, width);
         for (var i = 0; i < count; i++)

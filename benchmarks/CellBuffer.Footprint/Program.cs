@@ -10,7 +10,7 @@ namespace CellBuffer.Footprint;
 /// </summary>
 /// <remarks>
 /// <code>
-/// CellBuffer.Footprint &lt;baseline|nogc|pooled&gt; [--seconds N | --iterations N] [--header] [--no-header]
+/// CellBuffer.Footprint &lt;baseline|nogc|nativepooled&gt; [--seconds N | --iterations N] [--header] [--no-header]
 /// CellBuffer.Footprint --header-only
 ///
 /// dotnet run -c Release --project benchmarks/CellBuffer.Footprint -- nogc --seconds 10 --header
@@ -94,9 +94,9 @@ internal static class Program
                 var grid = new NoGCTerminal(Cols, Rows, Scrollback);
                 result = Run(ref grid, seconds, iterations);
                 break;
-            case "pooled":
-                var pooled = new PooledTerminal(Cols, Rows, Scrollback);
-                result = Run(ref pooled, seconds, iterations);
+            case "nativepooled":
+                var nativePooled = new NativePooledTerminal(Cols, Rows, Scrollback);
+                result = Run(ref nativePooled, seconds, iterations);
                 break;
             default:
                 return Usage($"Unknown implementation '{impl}'.");
@@ -227,7 +227,7 @@ internal static class Program
             Console.Error.WriteLine(error);
         }
 
-        Console.Error.WriteLine("usage: CellBuffer.Footprint <baseline|nogc|pooled> [--seconds N | --iterations N] [--header]");
+        Console.Error.WriteLine("usage: CellBuffer.Footprint <baseline|nogc|nativepooled> [--seconds N | --iterations N] [--header]");
         Console.Error.WriteLine("       CellBuffer.Footprint --header-only");
         return error == null ? 0 : 2;
     }

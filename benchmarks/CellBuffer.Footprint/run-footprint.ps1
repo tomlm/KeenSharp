@@ -18,7 +18,7 @@
 param(
     [ValidateRange(1, 1000)] [int] $Runs = 3,
     [double] $Seconds = 10,
-    [string[]] $Implementations = @('baseline', 'nogc', 'pooled'),
+    [string[]] $Implementations = @('baseline', 'nogc', 'nativepooled'),
     [ValidateSet('jit', 'aot')] [string[]] $Modes = @('jit', 'aot'),
     [string] $RuntimeIdentifier = 'win-x64',
     [string] $OutCsv

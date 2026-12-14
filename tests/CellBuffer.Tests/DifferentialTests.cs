@@ -57,7 +57,7 @@ public class DifferentialTests
         }
 
         // The pooled rewrite holds exactly one lease per line: anything else is a leaked or double-returned slot.
-        if (actual is PooledBuffer pooled && pooled.LeasesInUse != pooled.Length)
+        if (actual is NativePooledBuffer pooled && pooled.LeasesInUse != pooled.Length)
         {
             Assert.Fail($"{pooled.LeasesInUse} leases out for {pooled.Length} lines after {log.Count - 1} operations. Last: {string.Join("; ", recent)}");
         }

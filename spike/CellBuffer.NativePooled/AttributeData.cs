@@ -2,7 +2,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace CellBuffer.Pooled;
+namespace CellBuffer.NativePooled;
 
 /// <summary>Foreground, background and text attributes of a cell, packed in three ints.</summary>
 [StructLayout(LayoutKind.Sequential)]

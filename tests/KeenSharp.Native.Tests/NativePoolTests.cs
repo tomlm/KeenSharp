@@ -1,13 +1,13 @@
 using System;
 
-namespace KeenSharp.Core.Tests;
+namespace KeenSharp.Native.Tests;
 
-public class PoolTests
+public class NativePoolTests
 {
     [Fact]
     public void Rent_Hands_Out_Zeroed_Slots_Of_The_Slot_Length()
     {
-        using var pool = new Pool<int>(capacity: 2, slotLength: 8);
+        using var pool = new NativePool<int>(capacity: 2, slotLength: 8);
         using var lease = pool.New();
         Assert.True(lease.IsAllocated);
         Assert.Equal(8, lease.Length);
@@ -19,7 +19,7 @@ public class PoolTests
     [Fact]
     public void Disposing_A_Lease_Returns_Its_Slot_Zeroed_For_The_Next_Renter()
     {
-        using var pool = new Pool<long>(capacity: 1, slotLength: 4);
+        using var pool = new NativePool<long>(capacity: 1, slotLength: 4);
         var first = pool.New();
         first.Span.Fill(7);
         first.Dispose();
@@ -32,7 +32,7 @@ public class PoolTests
     [Fact]
     public void Single_Value_Pool_Exposes_Value_By_Reference()
     {
-        using var pool = new Pool<Point>(capacity: 4);
+        using var pool = new NativePool<Point>(capacity: 4);
         using var lease = pool.New();
         lease.Value.X = 3;
         lease.Value.Y = 4;
@@ -43,7 +43,7 @@ public class PoolTests
     [Fact]
     public void Slots_Do_Not_Overlap()
     {
-        using var pool = new Pool<byte>(capacity: 3, slotLength: 5);
+        using var pool = new NativePool<byte>(capacity: 3, slotLength: 5);
         using var a = pool.New();
         using var b = pool.New();
         using var c = pool.New();
@@ -58,7 +58,7 @@ public class PoolTests
     [Fact]
     public void Exhausted_Pool_Throws_From_New_And_Fails_TryNew()
     {
-        using var pool = new Pool<int>(capacity: 1);
+        using var pool = new NativePool<int>(capacity: 1);
         using var held = pool.New();
         Assert.False(pool.TryNew(out var none));
         Assert.False(none.IsAllocated);
@@ -69,7 +69,7 @@ public class PoolTests
     [Fact]
     public void Returning_A_Slot_Twice_Through_A_Copy_Throws()
     {
-        using var pool = new Pool<int>(capacity: 2);
+        using var pool = new NativePool<int>(capacity: 2);
         var lease = pool.New();
         var copy = lease;
         lease.Dispose();
@@ -81,14 +81,14 @@ public class PoolTests
     [Fact]
     public void Default_And_Disposed_Pools_Report_Nothing_And_Refuse_New()
     {
-        var pool = new Pool<int>(capacity: 2);
+        var pool = new NativePool<int>(capacity: 2);
         pool.Dispose();
         pool.Dispose();
         Assert.False(pool.IsAllocated);
         Assert.Equal(0, pool.Capacity);
         Assert.Throws<ObjectDisposedException>(() => pool.TryNew(out _));
 
-        var lease = default(Lease<int>);
+        var lease = default(NativeLease<int>);
         Assert.False(lease.IsAllocated);
         Assert.True(lease.Span.IsEmpty);
         Assert.Throws<InvalidOperationException>(() => lease.Value);
@@ -98,14 +98,14 @@ public class PoolTests
     [Fact]
     public void Invalid_Sizes_Throw()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new Pool<int>(0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new Pool<int>(1, slotLength: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NativePool<int>(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NativePool<int>(1, slotLength: 0));
     }
 
     [Fact]
     public void Renting_And_Returning_Makes_No_GC_Allocations()
     {
-        using var pool = new Pool<int>(capacity: 16, slotLength: 64);
+        using var pool = new NativePool<int>(capacity: 16, slotLength: 64);
         Cycle(pool);
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 1000; i++)
@@ -115,7 +115,7 @@ public class PoolTests
 
         Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
 
-        static void Cycle(Pool<int> pool)
+        static void Cycle(NativePool<int> pool)
         {
             using var a = pool.New();
             using var b = pool.New();
@@ -124,7 +124,7 @@ public class PoolTests
         }
     }
 
-    private static Lease<int> RentFrom(Pool<int> pool) => pool.New();
+    private static NativeLease<int> RentFrom(NativePool<int> pool) => pool.New();
 
     private struct Point
     {

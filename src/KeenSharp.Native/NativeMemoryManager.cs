@@ -2,17 +2,17 @@ using System;
 using System.Buffers;
 using System.Threading;
 
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// Lends native memory to <see cref="Memory{T}"/>-based APIs (<c>Stream.ReadAsync(Memory&lt;byte&gt;)</c>,
-/// pipelines, sockets): a <see cref="MemoryManager{T}"/> over a native block or a <see cref="Lease{T}"/>'s slot.
+/// pipelines, sockets): a <see cref="MemoryManager{T}"/> over a native block or a <see cref="NativeLease{T}"/>'s slot.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <b>The one GC allocation.</b> <see cref="MemoryManager{T}"/> is an abstract class, so a manager is a GC object.
 /// Create it once, with <see cref="Create()"/> (the boundary, marked <c>[AllowGC]</c>), and re-point it at each
-/// buffer with <see cref="Retarget(in Lease{T})"/> or <see cref="Retarget(T*, int)"/>; nothing after creation touches
+/// buffer with <see cref="Retarget(in NativeLease{T})"/> or <see cref="Retarget(T*, int)"/>; nothing after creation touches
 /// the GC heap.
 /// </para>
 /// <para>
@@ -47,7 +47,7 @@ public sealed unsafe class NativeMemoryManager<T> : MemoryManager<T>
 
     /// <summary>
     /// Creates a manager with no target; point it at memory with <see cref="Retarget(T*, int)"/> or
-    /// <see cref="Retarget(in Lease{T})"/>. This is a GC allocation: create managers once and reuse them.
+    /// <see cref="Retarget(in NativeLease{T})"/>. This is a GC allocation: create managers once and reuse them.
     /// </summary>
     [AllowGC("MemoryManager<T> is an abstract class: one manager per reusable bridge")]
     public static NativeMemoryManager<T> Create() => new();
@@ -87,7 +87,7 @@ public sealed unsafe class NativeMemoryManager<T> : MemoryManager<T>
     /// manager is in use. The lease stays with the caller.
     /// </summary>
     /// <exception cref="InvalidOperationException">The current memory is still pinned.</exception>
-    public void Retarget(in Lease<T> lease) => Retarget(lease.Pointer, lease.Length);
+    public void Retarget(in NativeLease<T> lease) => Retarget(lease.Pointer, lease.Length);
 
     /// <summary>Drops the target, leaving the manager empty. The memory itself is not freed.</summary>
     /// <exception cref="InvalidOperationException">The current memory is still pinned.</exception>

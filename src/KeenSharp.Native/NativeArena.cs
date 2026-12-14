@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Patina;
 
-namespace KeenSharp;
+namespace KeenSharp.Native;
 
 /// <summary>
 /// Bump allocation in native memory: values that die together (a request, a frame, a parse) come from one arena and
@@ -25,7 +25,7 @@ namespace KeenSharp;
 /// </para>
 /// </remarks>
 [Owned]
-public unsafe struct Arena : IAllocator, IDisposable
+public unsafe struct NativeArena : IAllocator, IDisposable
 {
     /// <summary>The default chunk size: 64 KiB.</summary>
     public const int DefaultChunkSize = 64 * 1024;
@@ -37,16 +37,16 @@ public unsafe struct Arena : IAllocator, IDisposable
 
     /// <summary>Creates an arena that takes memory in chunks of <see cref="DefaultChunkSize"/> bytes.</summary>
     /// <remarks>
-    /// Declared explicitly: for a struct, <c>new Arena()</c> would otherwise skip a constructor whose parameters are
+    /// Declared explicitly: for a struct, <c>new NativeArena()</c> would otherwise skip a constructor whose parameters are
     /// all optional and produce an arena with no memory.
     /// </remarks>
-    public Arena()
+    public NativeArena()
         : this(DefaultChunkSize)
     {
     }
 
     /// <summary>Creates an arena that takes memory in chunks of <paramref name="chunkSize"/> bytes.</summary>
-    public Arena(int chunkSize)
+    public NativeArena(int chunkSize)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(chunkSize, Alignment);
         _state = (ArenaState*)NativeMemory.AllocZeroed((nuint)sizeof(ArenaState));
@@ -226,7 +226,7 @@ public unsafe struct Arena : IAllocator, IDisposable
         }
     }
 
-    private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(Arena));
+    private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(NativeArena));
 
     private struct ArenaState
     {
