@@ -1,0 +1,19 @@
+# binary-trees, Rust #5 from the Computer Language Benchmarks Game (bumpalo arenas + rayon), for comparison with the
+# C# and Keen# variants in the parent folder. See README.md.
+[package]
+name = "binarytrees"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "BSD-3-Clause"   # the Benchmarks Game programs' license
+
+[dependencies]
+# Exact versions: the game doesn't list the ones it built with; these were current when this was added (Dec 2026).
+bumpalo = "=3.20.4"
+rayon = "=1.12.0"
+
+[profile.release]
+# The game builds with: rustc -C opt-level=3 -C target-cpu=ivybridge -C codegen-units=1 (no LTO).
+# target-cpu is in .cargo/config.toml (native, the counterpart of IlcInstructionSet=native for the C# builds).
+opt-level = 3
+codegen-units = 1

@@ -1,0 +1,38 @@
+<Project>
+
+  <!--
+    Settings shared by the three C# binary-trees variants, imported by each project. They copy the published
+    fastest C# program's project settings (C# naot #2: server GC, concurrent GC, NativeAOT with speed optimization
+    and native instruction set), so the variants differ only in how they allocate. run-binarytrees.ps1 can switch
+    to workstation GC at run time (DOTNET_gcServer=0) without rebuilding.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <IlcInstructionSet>native</IlcInstructionSet>
+    <!-- Keep the trim and AOT analyzers on for plain builds too, so an AOT problem fails the regular build. -->
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!--
+    As in benchmarks/CellBuffer.Footprint: older 10.0 SDKs bring a NativeAOT compiler that NuGet audit fails
+    (GHSA-p3jp-9v83-76w9, fixed in 10.0.14). With such an SDK, take the compiler from a patched release instead.
+  -->
+  <PropertyGroup>
+    <_BinaryTreesILCompilerVersion>10.0.16</_BinaryTreesILCompilerVersion>
+  </PropertyGroup>
+
+  <ItemGroup Condition="$([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '10.0.14'))">
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="$(_BinaryTreesILCompilerVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Shared\BenchHost.cs" Link="Shared\BenchHost.cs" />
+  </ItemGroup>
+
+</Project>

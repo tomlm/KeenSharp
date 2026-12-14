@@ -1,0 +1,4 @@
+# The game compiles for its benchmark machine's CPU (-C target-cpu=ivybridge); build for this machine's instead,
+# matching IlcInstructionSet=native in the C# NativeAOT builds.
+[build]
+rustflags = ["-C", "target-cpu=native"]

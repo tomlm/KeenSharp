@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Output checks for the binary-trees variants in benchmarks/BinaryTrees, against the expected/ fixtures. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.CSharpGC\BinaryTrees.CSharpGC.csproj" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.PooledGC\BinaryTrees.PooledGC.csproj" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.NoGC\BinaryTrees.NoGC.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\benchmarks\BinaryTrees\expected\*.txt" LinkBase="expected" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

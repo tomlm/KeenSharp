@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    binary-trees, the plain C# GC baseline: the published fastest C# program (C# naot #2) with the small changes
+    listed in Program.cs. Not verified: it is ordinary C#, allocating every node on the GC heap.
+  -->
+  <Import Project="..\BinaryTrees.props" />
+
+  <PropertyGroup>
+    <RootNamespace>BinaryTrees.CSharpGC</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Only for [AllowGC] on the shared BenchHost; nothing here is verified. -->
+    <ProjectReference Include="..\..\..\src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
+  </ItemGroup>
+
+</Project>

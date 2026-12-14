@@ -3,6 +3,11 @@
     <Project Path="benchmarks/CellBuffer.Benchmarks/CellBuffer.Benchmarks.csproj" />
     <Project Path="benchmarks/CellBuffer.Footprint/CellBuffer.Footprint.csproj" />
   </Folder>
+  <Folder Name="/benchmarks/BinaryTrees/">
+    <Project Path="benchmarks/BinaryTrees/BinaryTrees.CSharpGC/BinaryTrees.CSharpGC.csproj" />
+    <Project Path="benchmarks/BinaryTrees/BinaryTrees.PooledGC/BinaryTrees.PooledGC.csproj" />
+    <Project Path="benchmarks/BinaryTrees/BinaryTrees.NoGC/BinaryTrees.NoGC.csproj" />
+  </Folder>
   <Folder Name="/spike/">
     <Project Path="spike/CellBuffer.Baseline/CellBuffer.Baseline.csproj" />
     <Project Path="spike/CellBuffer.NoGC/CellBuffer.NoGC.csproj" />
@@ -18,6 +23,7 @@
     <Project Path="src/KeenSharp.Verifier.Cli/KeenSharp.Verifier.Cli.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/BinaryTrees.Tests/BinaryTrees.Tests.csproj" />
     <Project Path="tests/CellBuffer.Tests/CellBuffer.Tests.csproj" />
     <Project Path="tests/KeenSharp.Core.Tests/KeenSharp.Core.Tests.csproj" />
     <Project Path="tests/KeenSharp.Native.Tests/KeenSharp.Native.Tests.csproj" />

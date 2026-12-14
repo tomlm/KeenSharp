@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    binary-trees at the PooledGC level: binarytrees.keen lowered by hand the way the Keen# compiler should lower it
+    with the managed backing. Nodes are ordinary GC objects recycled by KeenSharp.Core's ObjectArena<TreeNode>, one
+    arena per worker, reset after every tree. Strict Patina and the IL verifier run after every build.
+  -->
+  <Import Project="..\BinaryTrees.props" />
+
+  <PropertyGroup>
+    <RootNamespace>BinaryTrees.PooledGC</RootNamespace>
+    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Keen# source this project is lowered from. It doesn't compile yet; shown here, never built. -->
+    <None Include="..\binarytrees.keen" Link="binarytrees.keen" />
+  </ItemGroup>
+
+</Project>
