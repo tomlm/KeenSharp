@@ -94,8 +94,29 @@ The lowered C# is ordinary, readable C# that Patina strict and the verifier chec
 | KEEN005 | Two unnamed allocators serving the same type in one scope (design.md, "Named and unnamed allocators") |
 | KEEN006 | An owned local or parameter handed to a new owner without `move`: an argument to an owning parameter, or a value stored in an owned field (added in phase 1, see [Patina interplay](#patina-interplay)) |
 | KEEN007 | `move` into a parameter that only borrows: nothing would own the value (added in phase 1) |
+| KEEN008 | Info: `using var` on a value Keen# already drops at scope end (phase 2) |
+| KEEN009 | A `uses allocator` method called with no allocator in scope (phase 3) |
 
 Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.keen` locations.
+
+## Special-cased .NET types
+
+design.md ("Special-cased .NET types") lists the .NET types Keen# treats specially, so ordinary C# keeps working and
+`gc { }` stays rare. Milestone 2 takes the ones that need only the compiler and `KeenSharp.Core`; the rest need the
+core library or struct closures and wait for milestone 3.
+
+| design.md | Milestone 2 |
+| --- | --- |
+| `new T[n]` routed to the scope's allocator | Phase 2 (rule 8). Without an allocator: an owned array from `ArrayPool<T>.Shared` |
+| `IDisposable`: an owned type's drop calls `Dispose()` | Phase 2. A `.keen` local or field whose type implements `IDisposable` and whose value the code created (`new`, or a call returning an owned value) is owned, like a Patina `[Owned]` type: dropped at scope end, moved with `move`. `using var x = ...` still compiles; KEEN008 (info) says the `using` is redundant |
+| `Span<T>`/`ReadOnlySpan<T>` are borrows | Already true: they are `ref struct`s, and Patina checks spans from owned values (PAT002/PAT003 after a reset or a move). Nothing to lower |
+| `IMemoryOwner<T>` and `Memory<T>` | Phase 2. `OwnedArray<T>` implements `IMemoryOwner<T>`; an `IMemoryOwner<T>` from C# is owned in `.keen` code (it is `IDisposable`, so the rule above covers it) |
+| `params T[]` calls use a `params ReadOnlySpan<T>` overload | Already C# 13 overload resolution. The verifier reports the calls that still build an array (KS003) |
+| `throw new X(...)` exempt | Already the verifier's behavior (KS001 allows an exception that flows straight to `throw`) |
+| String `+`, interpolation and `KString` | Milestone 3 (core library) |
+| `new List<T>()` and other BCL collections | Milestone 3 (owned collections) |
+| Lambdas, `foreach` over interfaces, `async`, events | Milestone 3 (struct closures); the verifier reports them today |
+| Boxing | The verifier reports it (KS002); the quick fix is IDE work (milestone 5) |
 
 ## Phases
 
@@ -105,14 +126,33 @@ Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) 
    - samples: patterns #1, #2, #5, and a reduced Router/Frame without `using new`.
 2. **Phase 2, structs, arrays and allocators:**
    - owned structs, owned arrays, allocator declarations and `new` resolution (rules 5–8), and consuming methods (rule 10);
+   - the milestone 2 rows of [Special-cased .NET types](#special-cased-net-types): `IDisposable` values as owned
+     values with KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
    - samples: pattern #6 and the full Router/Frame;
    - the terminal port, `spike/CellBuffer.Keen`, with its tests and benchmarks.
+3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.keen` benchmark):
+   - **`new C(...)` routed by scope.** With an arena in scope that serves class instances, `new C(args)` lowers to
+     a constructor run on memory from the arena: `ObjectArena<C>`-style recycled instances at `PooledGC`, and at
+     `NoGC` a struct-handle lowering of the class (the class becomes a struct; references become `C*` handles into
+     a `NativeArena`), as `BinaryTrees.PooledGC` and `BinaryTrees.NoGC` do by hand today. Constructors run on reused
+     memory, so they must assign every field (the compiler zeroes fields the constructor doesn't assign).
+   - **Owned self-referential fields** (`TreeNode? left, right` in `TreeNode`): legal, since ownership is a tree.
+   - **Drop elision for arena values.** A value from an arena isn't dropped one by one: the arena frees it with
+     everything else. The compiler skips its drops (and the drops of what it owns, when those came from the same arena).
+   - **`uses allocator`** (design.md's open question, the recommended answer): a method marked `uses allocator`
+     allocates from its caller's allocator. It lowers to a hidden `ref` allocator parameter, generic over the
+     allocator type so each backing gets its own code. Calls pass the caller's innermost allocator; KEEN009 when there
+     is none.
+   - **Hoisting.** `using new Arena();` inside a loop body lowers to one arena declared before the loop and `Reset()`
+     at the end of each iteration, so the chunks are reused, as the hand-written lowerings do.
+   - Exit: `binarytrees.keen` compiles at `PooledGC` and, with `NativeArena`, at `NoGC`; its output matches
+     `expected/`; and `run-hyperfine.ps1` times the compiler's output next to the hand-lowered programs and Rust.
 
 ## Not in milestone 2
 
-Struct closures and LINQ-style iterators (milestone 3), owned collections beyond arrays (milestone 3), `shared class`,
-aliasing-XOR-mutability checks beyond what Patina does today, owned classes from an `ObjectPool` (pooled `new C()`),
-native-backed owned classes, and IDE support (milestone 5).
+Struct closures and LINQ-style iterators (milestone 3), owned collections beyond arrays (milestone 3), `KString` and
+scope-routed interpolation (milestone 3), `shared class`, aliasing-XOR-mutability and disjoint-borrow checks beyond
+what Patina does today, owned classes from an `ObjectPool` outside an arena scope, and IDE support (milestone 5).
 
 ## Phase 1 as built
 
