@@ -132,12 +132,17 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         var marker = MarkerName(node);
         if (marker is null)
         {
-            return LowerConsumingCall(node) ?? base.VisitInvocationExpression(node);
+            return AddCallerAllocator(node, LowerConsumingCall(node) ?? (ExpressionSyntax)base.VisitInvocationExpression(node)!);
         }
 
         if (marker == "NewIn")
         {
             return LowerNewIn(node);
+        }
+
+        if (marker == "NewObjectIn")
+        {
+            return LowerNewObjectIn(node);
         }
 
         var keyword = marker == "Take" ? "take" : "move";
@@ -203,7 +208,7 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         _ => "a " + symbol.Kind.ToString().ToLowerInvariant(),
     };
 
-    /// <summary>"Move", "Take" or "NewIn" for a desugared marker call, null for any other invocation.</summary>
+    /// <summary>"Move", "Take", "NewIn" or "NewObjectIn" for a desugared marker call, null for any other invocation.</summary>
     private static string? MarkerName(InvocationExpressionSyntax node) => OwnershipFacts.MarkerName(node);
 
     private ExpressionSyntax OwnCall(string method, ExpressionSyntax location)
@@ -362,6 +367,10 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
         if (start == 0)
         {
             CheckBlockAllocators(statements);
+            if (LowerHoistedBody(statements, site) is { } hoisted)
+            {
+                return hoisted;
+            }
         }
 
         var output = new List<StatementSyntax>();
@@ -586,6 +595,11 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = AddAttribute(visited, "global::Patina.ReturnsThis");
         }
 
+        if (Allocators.UsesAllocator(symbol))
+        {
+            visited = LowerUsesAllocatorMethod(node, visited, symbol);
+        }
+
         return visited;
     }
 
@@ -612,14 +626,16 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = visited.WithReturnType(LowerDeclaredType(function.ReturnType, visited.ReturnType));
         }
 
-        if (owned.Count == 0)
+        if (owned.Count > 0)
         {
-            return visited;
+            visited = visited.WithParameterList(AddOwns(visited.ParameterList, owned));
+            var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, owned, _model.GetDeclaredSymbol(node) as IMethodSymbol);
+            visited = body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
         }
 
-        visited = visited.WithParameterList(AddOwns(visited.ParameterList, owned));
-        var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, owned, _model.GetDeclaredSymbol(node) as IMethodSymbol);
-        return body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
+        return _model.GetDeclaredSymbol(node) is IMethodSymbol symbol && Allocators.UsesAllocator(symbol)
+            ? LowerUsesAllocatorFunction(node, visited)
+            : visited;
     }
 
     private List<(int Index, IParameterSymbol Symbol)> RegisterOwnedParameters(ParameterListSyntax list)
@@ -838,7 +854,8 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             visited = RemoveAllocatorAttribute(visited);
         }
 
-        if (!StripsReadOnly(field))
+        var arenaField = IsArenaClassField(field);
+        if (!StripsReadOnly(field) && !arenaField)
         {
             return visited;
         }
@@ -856,13 +873,13 @@ internal sealed partial class Lowerer : CSharpSyntaxRewriter
             }
         }
 
-        return field.GetAttributes().Any(a => a.AttributeClass?.Name == "OwnsAttribute")
+        return arenaField || field.GetAttributes().Any(a => a.AttributeClass?.Name == "OwnsAttribute")
             ? visited
             : AddAttribute(visited, "global::Patina.Owns");
     }
 
     public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
-        => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitClassDeclaration(node)!);
+        => LowerArenaClass(node, LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitClassDeclaration(node)!));
 
     public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
         => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitStructDeclaration(node)!);

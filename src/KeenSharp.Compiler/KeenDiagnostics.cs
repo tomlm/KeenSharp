@@ -53,4 +53,19 @@ public static class KeenDiagnostics
     /// <summary>KEEN008 (info): <c>using var</c> on a value Keen# already drops at scope end. It still compiles, as C#.</summary>
     public static readonly DiagnosticDescriptor KEEN008_RedundantUsing = new(
         "KEEN008", "'using' is redundant on an owned value", "{0}", Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
+
+    /// <summary>
+    /// KEEN009: a call to a <c>uses allocator</c> method where no allocator serving objects is in scope: no block
+    /// allocator before it, no caller's allocator (the calling method isn't <c>uses allocator</c>), no class allocator.
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN009_NoAllocator = new(
+        "KEEN009", "No allocator for a 'uses allocator' call", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>
+    /// KEEN010: <c>new C(...)</c> from an arena, where the owned class <c>C</c> can't be an arena class: its drop does
+    /// something (it owns a resource, an allocator or an owned array, or has a <c>Dispose</c>), which an arena would never
+    /// run, or its objects can't be reused (a base or derived class, a get-only auto-property).
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN010_NotArenaClass = new(
+        "KEEN010", "This class can't be allocated from an arena", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 }

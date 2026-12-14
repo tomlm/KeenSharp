@@ -18,7 +18,10 @@ namespace KeenSharp.Compiler;
 ///   <c>[global::__KeenAllocator] Pool&lt;T&gt; __keenAlloc0 = new Pool&lt;T&gt;(...);</c>, and <c>using Pool&lt;T&gt; name = ...;</c>
 ///   becomes <c>[global::__KeenAllocator] Pool&lt;T&gt; name = ...;</c>. In a block, <c>using new Pool&lt;T&gt;(...);</c> becomes
 ///   <c>using var __keenAlloc0 = new Pool&lt;T&gt;(...);</c>; the named form is already a C# using declaration.</item>
-///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>.</item>
+///   <item><c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>, and <c>new(x) C(args)</c> becomes
+///   <c>global::__KeenMarkers.NewObjectIn(x, new C(args))</c>.</item>
+///   <item><c>R M(...) uses allocator</c> loses <c>uses allocator</c> and gets <c>[global::__KeenUsesAllocator]</c>
+///   before its modifiers: the method allocates from its caller's allocator.</item>
 /// </list>
 /// Every edit stays on its line, so the desugared text has the same line numbers as the <c>.ks</c> source.
 /// </summary>
@@ -41,6 +44,13 @@ public static class Desugarer
             public static T Move<T>(T value) => value;
             public static T Take<T>(T value) => value;
             public static T[] NewIn<TAllocator, T>(TAllocator allocator, T[] array) => array;
+            public static T NewObjectIn<TAllocator, T>(TAllocator allocator, T value) => value;
+        }
+
+        // A method declared 'uses allocator': it allocates from its caller's allocator.
+        [global::System.AttributeUsage(global::System.AttributeTargets.Method)]
+        internal sealed class __KeenUsesAllocatorAttribute : global::System.Attribute
+        {
         }
 
         // A field declared with 'using' in a class or struct body: an allocator.
@@ -53,12 +63,16 @@ public static class Desugarer
     /// <summary>The attribute that marks an allocator field (without the <c>Attribute</c> suffix).</summary>
     public const string AllocatorAttributeName = "__KeenAllocator";
 
+    /// <summary>The attribute that marks a <c>uses allocator</c> method (without the <c>Attribute</c> suffix).</summary>
+    public const string UsesAllocatorAttributeName = "__KeenUsesAllocator";
+
     /// <summary>The prefix of the name an unnamed allocator gets.</summary>
     public const string UnnamedAllocatorPrefix = "__keenAlloc";
 
     private const string MovePrefix = "global::" + MarkerTypeName + ".Move(";
     private const string TakePrefix = "global::" + MarkerTypeName + ".Take(";
     private const string NewInPrefix = "global::" + MarkerTypeName + ".NewIn(";
+    private const string NewObjectInPrefix = "global::" + MarkerTypeName + ".NewObjectIn(";
 
     /// <summary>Desugars one <c>.ks</c> file.</summary>
     /// <param name="text">The <c>.ks</c> source.</param>
@@ -97,6 +111,13 @@ public static class Desugarer
             }
 
             var next = i + 1 < tokens.Length ? tokens[i + 1] : default;
+            if (token.Text == "uses" && next.IsKind(SyntaxKind.IdentifierToken) && next.Text == "allocator" && IsUsesAllocatorClause(tokens, braces, i))
+            {
+                DesugarUsesAllocator(tokens, braces, i, edits);
+                i++;
+                continue;
+            }
+
             switch (token.Text)
             {
                 case "move" when next.IsKind(SyntaxKind.ThisKeyword) && IsReceiverParameter(tokens, braces, i):
@@ -235,8 +256,9 @@ public static class Desugarer
     }
 
     /// <summary>
-    /// <c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>. Only the array form: target-typed
-    /// <c>new(x)</c> followed by a type and <c>[</c> is never C#.
+    /// <c>new(x) T[n]</c> becomes <c>global::__KeenMarkers.NewIn(x, new T[n])</c>, and <c>new(x) C(args)</c> becomes
+    /// <c>global::__KeenMarkers.NewObjectIn(x, new C(args))</c>. Target-typed <c>new(x)</c> followed by a type and
+    /// <c>[</c> or <c>(</c> is never C#.
     /// </summary>
     private static void DesugarNewIn(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits, SourceText source)
     {
@@ -266,7 +288,7 @@ public static class Desugarer
             {
                 depth--;
             }
-            else if (kind == SyntaxKind.OpenBracketToken && depth == 0)
+            else if ((kind == SyntaxKind.OpenBracketToken || kind == SyntaxKind.OpenParenToken) && depth == 0)
             {
                 break;
             }
@@ -282,6 +304,22 @@ public static class Desugarer
             return;
         }
 
+        var gap = TextSpan.FromBounds(tokens[close].SpanStart, tokens[typeStart].SpanStart);
+        if (tokens[j].IsKind(SyntaxKind.OpenParenToken))
+        {
+            // new(x) C(args), and an object initializer if one follows: the whole creation goes in the marker.
+            var last = partners[j];
+            if (last + 1 < tokens.Length && tokens[last + 1].IsKind(SyntaxKind.OpenBraceToken) && partners[last + 1] > last)
+            {
+                last = partners[last + 1];
+            }
+
+            edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End), NewObjectInPrefix));
+            edits.Add(new TextEdit(source.ToString(gap).Contains('\n') ? tokens[close].Span : gap, ", new "));
+            edits.Add(new TextEdit(new TextSpan(tokens[last].Span.End, 0), ")"));
+            return;
+        }
+
         var end = partners[j];
         while (end + 2 < tokens.Length && tokens[end + 1].IsKind(SyntaxKind.OpenBracketToken) && partners[end + 1] > end)
         {
@@ -289,7 +327,6 @@ public static class Desugarer
         }
 
         edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i].SpanStart, tokens[i + 1].Span.End), NewInPrefix));
-        var gap = TextSpan.FromBounds(tokens[close].SpanStart, tokens[typeStart].SpanStart);
         edits.Add(new TextEdit(source.ToString(gap).Contains('\n') ? tokens[close].Span : gap, ", new "));
         edits.Add(new TextEdit(new TextSpan(tokens[end].Span.End, 0), ")"));
     }
@@ -351,6 +388,90 @@ public static class Desugarer
         {
             edits.Add(new TextEdit(tokens[i].Span, "[global::" + AllocatorAttributeName + "]"));
         }
+    }
+
+    /// <summary>
+    /// Whether <c>uses</c> at <paramref name="i"/> (followed by <c>allocator</c>) ends a method's or local function's
+    /// header: it follows the parameter list's <c>)</c>, whose <c>(</c> follows the name (or its type parameters), and
+    /// comes before the body (<c>{</c>, <c>=&gt;</c>), a constraint (<c>where</c>) or <c>;</c>.
+    /// </summary>
+    private static bool IsUsesAllocatorClause(SyntaxToken[] tokens, int[] partners, int i)
+    {
+        if (i < 3 || i + 2 >= tokens.Length || !tokens[i - 1].IsKind(SyntaxKind.CloseParenToken) || partners[i - 1] < 1)
+        {
+            return false;
+        }
+
+        var after = tokens[i + 2];
+        if (!(after.Kind() is SyntaxKind.OpenBraceToken or SyntaxKind.EqualsGreaterThanToken or SyntaxKind.SemicolonToken
+            || (after.IsKind(SyntaxKind.IdentifierToken) && after.Text == "where")))
+        {
+            return false;
+        }
+
+        return MethodName(tokens, partners[i - 1]) >= 0;
+    }
+
+    /// <summary>The index of the method name before the '(' at <paramref name="open"/> (skipping type parameters), or -1.</summary>
+    private static int MethodName(SyntaxToken[] tokens, int open)
+    {
+        var n = open - 1;
+        if (n >= 0 && tokens[n].IsKind(SyntaxKind.GreaterThanToken))
+        {
+            for (var depth = 0; n >= 0; n--)
+            {
+                depth += tokens[n].IsKind(SyntaxKind.GreaterThanToken) ? 1 : tokens[n].IsKind(SyntaxKind.LessThanToken) ? -1 : 0;
+                if (depth == 0)
+                {
+                    break;
+                }
+            }
+
+            n--;
+        }
+
+        return n >= 1 && tokens[n].IsKind(SyntaxKind.IdentifierToken) && !tokens[n - 1].IsKind(SyntaxKind.NewKeyword) && !tokens[n - 1].IsKind(SyntaxKind.DotToken)
+            ? n
+            : -1;
+    }
+
+    /// <summary>
+    /// <c>R M(...) uses allocator</c>: the two words go, and <c>[global::__KeenUsesAllocator]</c> goes before the method's
+    /// first modifier (after its attributes), so the binder sees the method as it is and the lowering knows it allocates
+    /// from its caller's allocator. Both edits stay on their own lines.
+    /// </summary>
+    private static void DesugarUsesAllocator(SyntaxToken[] tokens, int[] partners, int i, List<TextEdit> edits)
+    {
+        var name = MethodName(tokens, partners[i - 1]);
+
+        // Back from the name to the token after the previous member or statement: ';', '{', '}', or the ']' of an
+        // attribute list (an array rank in the return type, 'int[] M()', is skipped).
+        var start = name;
+        for (var j = name - 1; j >= 0; j--)
+        {
+            var kind = tokens[j].Kind();
+            if (kind is SyntaxKind.SemicolonToken or SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken)
+            {
+                break;
+            }
+
+            if (kind == SyntaxKind.CloseBracketToken && partners[j] >= 0)
+            {
+                var before = partners[j] - 1;
+                if (before < 0 || tokens[before].Kind() is SyntaxKind.SemicolonToken or SyntaxKind.OpenBraceToken
+                    or SyntaxKind.CloseBraceToken or SyntaxKind.CloseBracketToken)
+                {
+                    break;   // an attribute list: the declaration starts after it
+                }
+
+                j = partners[j];
+            }
+
+            start = j;
+        }
+
+        edits.Add(new TextEdit(new TextSpan(tokens[start].SpanStart, 0), "[global::" + UsesAllocatorAttributeName + "] "));
+        edits.Add(new TextEdit(TextSpan.FromBounds(tokens[i - 1].Span.End, tokens[i + 1].Span.End), string.Empty));
     }
 
     private static bool IsLiteralToken(SyntaxToken token)

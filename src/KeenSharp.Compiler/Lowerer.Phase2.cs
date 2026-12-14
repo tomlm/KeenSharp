@@ -242,13 +242,9 @@ internal sealed partial class Lowerer
     /// A block allocator: a <c>using</c> local that an unnamed <c>using new A(...);</c> desugared to, or a named
     /// <c>using Pool&lt;T&gt; name = ...;</c>. The compiler drops it (rule 3) instead of C#'s <c>using</c>.
     /// </summary>
-    private bool IsAllocatorDeclaration(LocalDeclarationStatementSyntax declaration)
-        => !declaration.UsingKeyword.IsKind(SyntaxKind.None)
-            && declaration.AwaitKeyword.IsKind(SyntaxKind.None)
-            && (declaration.Declaration.Variables.All(v => v.Identifier.ValueText.StartsWith(Desugarer.UnnamedAllocatorPrefix, System.StringComparison.Ordinal))
-                || OwnershipFacts.ServedElementType(_model.GetTypeInfo(declaration.Declaration.Type).Type) is not null);
+    private bool IsAllocatorDeclaration(LocalDeclarationStatementSyntax declaration) => Allocators.IsAllocatorDeclaration(declaration, _model);
 
-    private static bool IsUnnamed(string name) => name.StartsWith(Desugarer.UnnamedAllocatorPrefix, System.StringComparison.Ordinal);
+    private static bool IsUnnamed(string name) => Allocators.IsUnnamed(name);
 
     /// <summary>
     /// The allocator serving <c>element[]</c> at <paramref name="site"/>: the innermost block allocator declared before it,
@@ -335,10 +331,28 @@ internal sealed partial class Lowerer
     private void CheckBlockAllocators(IReadOnlyList<StatementSyntax> statements)
     {
         var seen = new List<(VariableDeclaratorSyntax Declarator, ITypeSymbol Served)>();
+        VariableDeclaratorSyntax? objects = null;
         foreach (var statement in statements)
         {
-            if (statement is not LocalDeclarationStatementSyntax declaration || !IsAllocatorDeclaration(declaration)
-                || OwnershipFacts.ServedElementType(_model.GetTypeInfo(declaration.Declaration.Type).Type) is not { } served)
+            if (statement is not LocalDeclarationStatementSyntax declaration || !IsAllocatorDeclaration(declaration))
+            {
+                continue;
+            }
+
+            var allocatorType = _model.GetTypeInfo(declaration.Declaration.Type).Type;
+            if (Allocators.ServesObjects(allocatorType))
+            {
+                var current = declaration.Declaration.Variables[0];
+                if (objects is not null && (IsUnnamed(current.Identifier.ValueText) || IsUnnamed(objects.Identifier.ValueText)))
+                {
+                    Report(KeenDiagnostics.KEEN005_AmbiguousAllocator, current,
+                        "Another allocator in this block already serves objects ('new C(...)'), and an unnamed one could never be picked over it. Name both and write 'new(name) C(...)'.");
+                }
+
+                objects = current;
+            }
+
+            if (OwnershipFacts.ServedElementType(allocatorType) is not { } served)
             {
                 continue;
             }
