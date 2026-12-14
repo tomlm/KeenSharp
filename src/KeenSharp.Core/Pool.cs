@@ -179,8 +179,9 @@ public struct Pool<T> : IDisposable
 }
 
 /// <summary>
-/// A buffer taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New()"/>. It remembers its pool, so disposing it
-/// returns the buffer wherever the lease has been moved to. Returning a buffer twice, through a copy of the lease,
+/// A buffer taken from a <see cref="Pool{T}"/> by <see cref="Pool{T}.New()"/>, or rented from
+/// <see cref="ArrayPool{T}.Shared"/> by <see cref="Rent"/>. It remembers where it came from, so disposing it returns
+/// the buffer wherever the lease has been moved to. Returning a pool's buffer twice, through a copy of the lease,
 /// throws.
 /// </summary>
 /// <remarks>
@@ -210,7 +211,8 @@ public struct Lease<T> : IDisposable
     private int _slot;
     private int _generation;
 
-    internal Lease(PoolState<T> pool, [Owns] T[] array, int length, int slot, int generation)
+    // pool is null for a buffer rented from ArrayPool<T>.Shared (Rent).
+    internal Lease(PoolState<T>? pool, [Owns] T[] array, int length, int slot, int generation)
     {
         _pool = pool;
         _array = array;
@@ -219,8 +221,27 @@ public struct Lease<T> : IDisposable
         _generation = generation;
     }
 
+    /// <summary>
+    /// Rents <paramref name="length"/> zeroed elements from <see cref="ArrayPool{T}.Shared"/>, for a buffer whose size
+    /// varies (a request body, a line of text) where a <see cref="Pool{T}"/>'s fixed slot length doesn't fit.
+    /// <see cref="Length"/> is exactly <paramref name="length"/>, though the rented array may be longer; disposing the
+    /// lease returns the array to the shared pool.
+    /// </summary>
+    /// <remarks>
+    /// Unlike a <see cref="Pool{T}"/>'s lease, a double return through a copy is not detected at run time: the shared
+    /// pool keeps no per-array bookkeeping. Patina's ownership rules (no copies, PAT010) are what prevent it.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
+    public static Lease<T> Rent(int length)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        var array = ArrayPool<T>.Shared.Rent(length);
+        array.AsSpan(0, length).Clear();
+        return new Lease<T>(null, array, length, 0, 0);
+    }
+
     /// <summary>Whether the lease holds a buffer (false for a default or returned lease).</summary>
-    public readonly bool IsAllocated => _pool is not null;
+    public readonly bool IsAllocated => _array is not null;
 
     /// <summary>The elements in the buffer: the pool's slot length, or the length passed to <see cref="Pool{T}.New(int)"/> (the rented array may be longer).</summary>
     public readonly int Length => _length;
@@ -252,13 +273,16 @@ public struct Lease<T> : IDisposable
     /// <summary>An element of the buffer.</summary>
     public readonly ref T this[int index] => ref Span[index];
 
-    /// <summary>Returns the buffer to its pool. Safe to call twice on the same lease; a copy returning it again throws.</summary>
+    /// <summary>
+    /// Returns the buffer to its pool, or to <see cref="ArrayPool{T}.Shared"/>. Safe to call twice on the same lease; a
+    /// copy returning a pool's buffer again throws.
+    /// </summary>
     /// <exception cref="InvalidOperationException">The buffer was already returned through a copy of this lease.</exception>
     public void Dispose()
     {
         var pool = _pool;
         var array = _array;
-        if (pool is null || array is null)
+        if (array is null)
         {
             return;
         }
@@ -266,6 +290,12 @@ public struct Lease<T> : IDisposable
         _pool = null;
         _array = null;
         _length = 0;
+        if (pool is null)
+        {
+            ArrayPool<T>.Shared.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+            return;
+        }
+
         pool.Return(_slot, _generation, array);
     }
 

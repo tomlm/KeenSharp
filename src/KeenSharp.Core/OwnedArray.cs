@@ -32,8 +32,11 @@ public struct OwnedArray<T> : IMemoryOwner<T>
     [Owns]
     private T[]? _array;
 
-    // The pool the array came from, with its lease bookkeeping; null for a GC array from New.
+    // The pool the array came from, with its lease bookkeeping; null for a GC array from New or a shared lease.
     private PoolState<T>? _pool;
+
+    // Whether the array came from ArrayPool<T>.Shared (a lease from Lease<T>.Rent) and goes back there.
+    private bool _shared;
     private int _length;
     private int _slot;
     private int _generation;
@@ -43,6 +46,7 @@ public struct OwnedArray<T> : IMemoryOwner<T>
     public OwnedArray([Owns] Lease<T> lease)
     {
         _array = lease.Detach(out _pool, out _length, out _slot, out _generation);
+        _shared = _array is not null && _pool is null;
         lease.Dispose(); // empty now: satisfies the analyzer, does nothing
     }
 
@@ -123,7 +127,15 @@ public struct OwnedArray<T> : IMemoryOwner<T>
         _array = null;
         _pool = null;
         _length = 0;
-        pool?.Return(_slot, _generation, array);
+        if (pool is not null)
+        {
+            pool.Return(_slot, _generation, array);
+        }
+        else if (_shared)
+        {
+            _shared = false;
+            ArrayPool<T>.Shared.Return(array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        }
     }
 
     [DoesNotReturn]

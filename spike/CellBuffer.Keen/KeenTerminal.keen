@@ -1,11 +1,12 @@
 // The terminal's screen plus scrollback, CellBuffer.Pooled's PooledTerminal written in Keen#.
 //
-// The logic is line for line the same. What is gone: every Dispose call, the ArrayPool renting and returning of the
-// ring, the Own.Escape calls, the hand-written Dispose that walks the ring, and the ordering comment that kept the
+// The logic is line for line the same. What is gone: every Dispose call, returning the ring to ArrayPool, the
+// Own.Escape calls, the hand-written Dispose that walks the ring, and the ordering comment that kept the
 // pool alive until the leases were back. What replaces them:
 //   - 'using Pool<BufferCell> pool' declares the terminal's allocator: 'new BufferCell[n]' in this type takes a buffer
 //     from it, and the compiler drops it after everything else the terminal owns.
-//   - 'Line[]' is an owned array of owned lines (each line owns its cells). Dropping the ring drops every line in it.
+//   - The ring is an 'OwnerArray<Line>' over 'Lease<Line>.Rent(n)': an owned array of owned lines (each line owns its
+//     cells), rented from ArrayPool<Line>.Shared. Dropping the ring drops every line in it, then returns the array.
 //   - Assigning to an owned location drops what it held: 'LineAt(i) = default' returns a line's buffer, and
 //     '_lines = move lines' drops the old ring with any lines still in it.
 //   - 'take LineAt(i)' moves a line out of the ring, leaving the slot empty.
@@ -27,8 +28,8 @@ public unsafe struct KeenTerminal
     // The terminal's allocator: serves 'new BufferCell[n]', and drops after the lines. Named, so a resize can replace it.
     using Pool<BufferCell> pool;
 
-    // The ring of lines, from ArrayPool<Line>.Shared (the default: no allocator here serves Line[]).
-    private Line[] _lines;
+    // The ring of lines, rented from ArrayPool<Line>.Shared: a resize that changes its size reuses arrays.
+    private OwnerArray<Line> _lines;
 
     private int _capacity;
     private int _start;
@@ -45,9 +46,6 @@ public unsafe struct KeenTerminal
     private int _scrollBottom;
     private long _trimmedLines;
 
-    // new Line[n] with no allocator in scope is a GC array (design.md, "Arrays follow using new"), so building the ring
-    // allocates: once here, and again on a resize that changes the ring's size. Line buffers still come from the pool.
-    [AllocationFree(false)]
     public KeenTerminal(int cols, int rows, int scrollback)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cols);
@@ -61,7 +59,7 @@ public unsafe struct KeenTerminal
         _capacity = rows + scrollback;
         _width = cols;
         pool = new Pool<BufferCell>(_capacity, cols);
-        _lines = new Line[_capacity];
+        _lines = new OwnerArray<Line>(Lease<Line>.Rent(_capacity));
         Interlocked.Increment(ref s_live);
 
         for (var i = 0; i < rows; i++)
@@ -520,13 +518,12 @@ public unsafe struct KeenTerminal
     /// cells, oldest first, truncating or padding each line; then the old ring drops (returning the old buffers) and
     /// the old pool after it.
     /// </summary>
-    [AllocationFree(false)]
     private void Rebuild(int capacity, int width)
     {
         var count = Math.Min(_length, capacity);
         var first = _length - count;
         var newPool = new Pool<BufferCell>(capacity, width);
-        var lines = new Line[capacity];
+        var lines = new OwnerArray<Line>(Lease<Line>.Rent(capacity));
         var copy = Math.Min(_width, width);
         for (var i = 0; i < count; i++)
         {
@@ -543,7 +540,8 @@ public unsafe struct KeenTerminal
             target.Version = source.Version + (width != _width ? 1 : 0);
         }
 
-        _lines = move lines;    // the old ring drops: every old line returns its buffer to the old pool
+        _lines = move lines;    // the old ring drops: every old line returns its buffer to the old pool, then the array
+                                // goes back to ArrayPool<Line>.Shared
         pool = move newPool;    // then the old pool drops, with nothing out
         _capacity = capacity;
         _width = width;
@@ -555,12 +553,11 @@ public unsafe struct KeenTerminal
     /// Changes the ring to <paramref name="capacity"/> lines, keeping the newest lines that fit, oldest first. Only the
     /// lines move: each keeps its buffer. The lines that don't fit drop with the old ring.
     /// </summary>
-    [AllocationFree(false)]
     private void Relinearize(int capacity)
     {
         var count = Math.Min(_length, capacity);
         var first = _length - count;
-        var lines = new Line[capacity];
+        var lines = new OwnerArray<Line>(Lease<Line>.Rent(capacity));
         for (var i = 0; i < count; i++)
             lines[i] = take LineAt(first + i);
 

@@ -7,6 +7,60 @@ namespace KeenSharp.Core.Tests;
 public class PoolTests
 {
     [Fact]
+    public void Rent_Gives_An_Exact_Length_Zeroed_Lease_From_The_Shared_Pool()
+    {
+        // Dirty a shared array first: a rented lease must still start zeroed, and be exactly the length asked for.
+        var dirty = System.Buffers.ArrayPool<byte>.Shared.Rent(10);
+        dirty.AsSpan().Fill(7);
+        System.Buffers.ArrayPool<byte>.Shared.Return(dirty);
+
+        var lease = Lease<byte>.Rent(10);
+        Assert.True(lease.IsAllocated);
+        Assert.Equal(10, lease.Length);
+        Assert.Equal(10, lease.Memory.Length);
+        Assert.All(lease.Span.ToArray(), value => Assert.Equal(0, value));
+        lease.Dispose();
+        Assert.False(lease.IsAllocated);
+        lease.Dispose();
+    }
+
+    [Fact]
+    public void A_Rented_Lease_Of_References_Is_Cleared_On_Return_So_The_Pool_Keeps_Nothing_Alive()
+    {
+        var lease = Lease<object?>.Rent(4);
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray<object?>(lease.Memory, out var segment));
+        var array = segment.Array!;
+        lease[0] = new object();
+        lease[3] = "kept";
+        lease.Dispose();
+
+        // The array is back in ArrayPool<object>.Shared; nothing in it may keep the old objects reachable.
+        Assert.All(array, item => Assert.Null(item));
+    }
+
+    [Fact]
+    public void An_Owned_Array_Over_A_Rented_Lease_Clears_References_On_Return()
+    {
+        var owned = new OwnedArray<object?>(Lease<object?>.Rent(2));
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray<object?>(owned.Memory, out var segment));
+        var array = segment.Array!;
+        owned[1] = new object();
+        owned.Dispose();
+        Assert.All(array, item => Assert.Null(item));
+    }
+
+    [Fact]
+    public void A_Rented_Lease_Can_Become_An_Owned_Array()
+    {
+        var array = new OwnedArray<byte>(Lease<byte>.Rent(3));
+        Assert.Equal(3, array.Length);
+        array[2] = 9;
+        Assert.Equal(9, array.Span[2]);
+        array.Dispose();
+        Assert.False(array.IsAllocated);
+    }
+
+    [Fact]
     public void New_Hands_Out_Zeroed_Buffers_Of_The_Slot_Length()
     {
         using var pool = new Pool<int>(capacity: 2, slotLength: 8);

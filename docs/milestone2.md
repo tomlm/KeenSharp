@@ -279,7 +279,7 @@ rules), `src/KeenSharp.Core` (`OwnedArray<T>`, `OwnerArray<T>`, `Pool<T>.New(int
 | `PooledTerminal.cs` (hand-written) | `KeenTerminal.keen` |
 | --- | --- |
 | `[Owns] Pool<BufferCell> _pool;` declared first, with a comment about drop order | `using Pool<BufferCell> pool;`: an allocator, dropped after everything else the terminal owns |
-| `Line[]` rented from `ArrayPool<Line>.Shared`, cleared, returned on every resize and in `Dispose` | `Line[] _lines;` and `_lines = new Line[n];`: an owned array of owned lines (`OwnerArray<Line>`) |
+| `Line[]` rented from `ArrayPool<Line>.Shared`, cleared, returned on every resize and in `Dispose` | `OwnerArray<Line> _lines;` and `_lines = new OwnerArray<Line>(Lease<Line>.Rent(n));`: an owned array of owned lines, rented explicitly; assigning drops the old ring (since Dec 14, 2026; it was `new Line[n]`) |
 | `line.Cells = Own.Escape(_pool.New());` | `line.Cells = new BufferCell[pool.SlotLength];`: the pool serves `BufferCell[]` |
 | `LineAt(i).Cells.Dispose();` before overwriting, popping or trimming a line | `LineAt(i) = default;`: assigning to an owned location drops what it held |
 | `LineAt(line) = LineAt(line + 1);` (a copy Patina can't see) | `LineAt(line) = take LineAt(line + 1);` |
@@ -303,19 +303,22 @@ job (`Pooled` and `Keen` only). This laptop varies 20–30% between runs; compar
 | --- | --- | --- | --- | --- |
 | Print a full screen (short job) | 37.9 µs | 35.4 µs | 33.8 µs | 0 |
 | Erase the screen (short job) | 27.5 µs | 22.4 µs | 24.0 µs | 0 |
-| Resize 240×67 → 200×50 → back, full scrollback (short job) | 1,557 µs, 8.9 MB | 102.6 µs, 24 B | 113.4 µs, 12 B | 99 KB since Dec 14 (see below) |
+| Resize 240×67 → 200×50 → back, full scrollback (short job) | 1,557 µs, 8.9 MB | 102.6 µs, 24 B | 113.4 µs, 12 B | 12 B (see below) |
 | Scroll at capacity (default job) | | 295.3 ns | 252.0 ns | 0 |
 | Region scroll, rows 1–65 (default job) | 1,036 ns (short), 4,896 B | 1,009 ns | 1,163 ns (+15%) | 0 |
 | Scroll down (default job) | 1,409 ns (short), 4,896 B | 1,111 ns | 1,212 ns (+9%) | 0 |
 | Scroll while scrollback fills (monitoring job, 20 single shots) | 2.2 µs, 4.75 KB/line | 1.8 µs, 5.02 KB/line | 2.2 µs, 5.02 KB/line | 5.02 KB/line (arrays rented the first time, as `Pooled`) |
 
-**Since Dec 14, 2026, the ring is a GC array.** `new T[n]` with no allocator in scope now means a GC array, as in C#
-(design.md, "How .NET types fit the ownership model"), rather than one rented from `ArrayPool<T>.Shared`. The
-terminal's line ring has no allocator, since a `Pool<T>` has a fixed slot length and can't serve a ring whose size
-changes. So the constructor and the two ring-resizing members allocate it and are marked `[AllocationFree(false)]`.
-Line buffers still come from the pool. A resize cycle now allocates about 99 KB (two rings), against `Pooled`'s 24 B
-(a short-job rerun: `Pooled` 158.5 µs, `Keen` 126.6 µs, `NativePooled` 100.7 µs, all within this job's error).
-`KeenAllocationTests` checks that resizes allocate only the rings. Every other row is unchanged.
+**The ring is rented explicitly (Dec 14, 2026).** Since `new T[n]` with no allocator in scope became a GC array, as in
+C# (design.md, "How .NET types fit the ownership model"), the terminal rents its ring explicitly instead:
+`_lines = new OwnerArray<Line>(Lease<Line>.Rent(n))`, in the constructor and on resize. `Lease<T>.Rent` rents from
+`ArrayPool<T>.Shared` with an exact `Length` and returns the array with `clearArray: true` when `T` holds references,
+so the shared pool keeps no old lines alive. The field is an `OwnerArray<Line>` rather than a bare `Lease<Line>`, because
+a lease doesn't drop its elements and each line owns a cell buffer. Assigning a new ring drops the old one: every line
+left in it returns its buffer, then the array goes back to the shared pool, so resize needs no manual return. A
+short-job rerun gives `Pooled` 110.7 µs / 12 B, `Keen` 132.0 µs / 12 B, `NativePooled` 101.9 µs / 0 B, all within this
+job's error. `KeenAllocationTests` again checks that resizes allocate nothing after warm-up, and no member needs
+`[AllocationFree(false)]`.
 
 Allocations are the same as the hand-written version in every row: nothing in steady state, and the same first-time
 array rents while scrollback fills (the resize row's 12–24 B is BenchmarkDotNet's measurement floor). Print, erase,
