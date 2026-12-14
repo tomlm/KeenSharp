@@ -3,7 +3,9 @@
   <!-- Output checks for the binary-trees variants in benchmarks/BinaryTrees, against the expected/ fixtures. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <IsTestProject>true</IsTestProject>
+    <!-- Off by default: these are slow and heavy. 'dotnet test -p:KeenSharpSlowTests=true' runs them. -->
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' == 'true'">true</IsTestProject>
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' != 'true'">false</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
