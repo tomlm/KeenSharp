@@ -88,6 +88,90 @@ public class AllowGCTests
     }
 }
 
+/// <summary>
+/// Keen#'s <c>gc { ... }</c> lowers to its statements between <c>KeenSharp.Gc.Begin()</c> and <c>KeenSharp.Gc.End()</c>.
+/// The verifier matches the markers by name, so these tests declare their own copy of <c>KeenSharp.Gc</c>.
+/// </summary>
+public class GcRegionTests
+{
+    private const string GcMarkers = """
+        namespace KeenSharp
+        {
+            public static class Gc
+            {
+                public static void Begin() { }
+                public static void End() { }
+            }
+        }
+        """;
+
+    private static VerificationResult VerifyWithMarkers(string members)
+        => Verify(Wrap(members) + "\n" + GcMarkers);
+
+    [Fact]
+    public void Allocation_Inside_A_Gc_Region_Is_Allowed()
+        => Clean(VerifyWithMarkers("""
+            public int M()
+            {
+                KeenSharp.Gc.Begin();
+                var list = new List<int> { 1, 2 };
+                var text = 42.ToString();
+                KeenSharp.Gc.End();
+                return list.Count + text.Length;
+            }
+            """));
+
+    [Fact]
+    public void Allocation_Outside_The_Region_Is_Still_Reported()
+        => Ids(VerifyWithMarkers("""
+            public int M()
+            {
+                var before = new object();
+                KeenSharp.Gc.Begin();
+                var inside = new object();
+                KeenSharp.Gc.End();
+                var after = new int[4];
+                return before.GetHashCode() + inside.GetHashCode() + after.Length;
+            }
+            """), "KS001", "KS003");
+
+    [Fact]
+    public void Nested_Regions_End_At_The_Outermost_End()
+        => Ids(VerifyWithMarkers("""
+            public int M()
+            {
+                KeenSharp.Gc.Begin();
+                KeenSharp.Gc.Begin();
+                var a = new object();
+                KeenSharp.Gc.End();
+                var b = new object();
+                KeenSharp.Gc.End();
+                var c = new object();
+                return a.GetHashCode() + b.GetHashCode() + c.GetHashCode();
+            }
+            """), "KS001");
+
+    [Fact]
+    public void Each_Region_Counts_As_An_AllowGC_Site()
+    {
+        var result = VerifyWithMarkers("""
+            public object M()
+            {
+                KeenSharp.Gc.Begin();
+                var a = new object();
+                KeenSharp.Gc.End();
+                KeenSharp.Gc.Begin();
+                var b = new object();
+                KeenSharp.Gc.End();
+                return a ?? b;
+            }
+            """);
+        Clean(result);
+        Assert.Equal(2, result.AllowGCSites.Count);
+        Assert.All(result.AllowGCSites, s => Assert.StartsWith("C.M: gc { } block (Test.cs:", s));
+    }
+}
+
 public class MarkerTests
 {
     [Fact]

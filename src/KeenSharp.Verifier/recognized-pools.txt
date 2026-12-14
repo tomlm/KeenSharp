@@ -25,6 +25,7 @@ Microsoft.Extensions.ObjectPool.ObjectPoolProvider::*
 KeenSharp.Pool`1::*
 KeenSharp.Lease`1::*
 KeenSharp.Arena::*
+KeenSharp.ObjectArena`1::*
 
 # Patina.Runtime
 Patina.Runtime.PooledBuffer`1::*

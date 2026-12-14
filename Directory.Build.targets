@@ -15,13 +15,26 @@
 
   <!--
     In-repo projects set <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel> or <KeenSharpVerifyLevel>NoGC</KeenSharpVerifyLevel>
-    and get what a KeenSharp package will give them: the annotations, Patina in strict mode, and the IL verifier
-    built from this repo. The project still declares its level in code, [assembly: PooledGC] or [assembly: NoGC]; the
+    and get what a KeenSharp package will give them: the annotations, Patina in strict mode, the IL verifier and,
+    for .keen files, the Keen# compiler, built from this repo. The project still declares its level in code, [assembly: PooledGC] or [assembly: NoGC]; the
     verifier fails the build (KS000) if the two disagree.
   -->
   <PropertyGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
     <KeenSharpVerifierPath>$(MSBuildThisFileDirectory)src\KeenSharp.Verifier.Cli\bin\$(Configuration)\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
+    <KeenSharpCompilerPath>$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\bin\$(Configuration)\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
+
+  <!-- A project with .keen files also builds the Keen# compiler from this repo first (keensharp, run out of process). -->
+  <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
+    <_KeenSharpInRepoKeenFiles Include="$(MSBuildProjectDirectory)\**\*.keen" Exclude="$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'@(_KeenSharpInRepoKeenFiles)' != ''">
+    <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\KeenSharp.Compiler.Cli.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true"
+                      SetConfiguration="Configuration=$(Configuration)" />
+  </ItemGroup>
 
   <ItemGroup Condition="'$(KeenSharpVerifyLevel)' != ''">
     <PackageReference Include="Patina.NET" PrivateAssets="all" />

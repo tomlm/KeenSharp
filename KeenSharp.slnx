@@ -8,6 +8,9 @@
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.PooledGC/BinaryTrees.PooledGC.csproj" />
     <Project Path="benchmarks/BinaryTrees/BinaryTrees.NoGC/BinaryTrees.NoGC.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Keen.Samples/Keen.Samples.csproj" />
+  </Folder>
   <Folder Name="/spike/">
     <Project Path="spike/CellBuffer.Baseline/CellBuffer.Baseline.csproj" />
     <Project Path="spike/CellBuffer.NoGC/CellBuffer.NoGC.csproj" />
@@ -17,6 +20,8 @@
   <Folder Name="/src/">
     <Project Path="src/KeenSharp.Annotations/KeenSharp.Annotations.csproj" />
     <Project Path="src/KeenSharp.Verifier/KeenSharp.Verifier.csproj" />
+    <Project Path="src/KeenSharp.Compiler.Cli/KeenSharp.Compiler.Cli.csproj" />
+    <Project Path="src/KeenSharp.Compiler/KeenSharp.Compiler.csproj" />
     <Project Path="src/KeenSharp.Core/KeenSharp.Core.csproj" />
     <Project Path="src/KeenSharp.Native/KeenSharp.Native.csproj" />
     <Project Path="src/KeenSharp.Testing/KeenSharp.Testing.csproj" />
@@ -25,6 +30,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/BinaryTrees.Tests/BinaryTrees.Tests.csproj" />
     <Project Path="tests/CellBuffer.Tests/CellBuffer.Tests.csproj" />
+    <Project Path="tests/KeenSharp.Compiler.Tests/KeenSharp.Compiler.Tests.csproj" />
     <Project Path="tests/KeenSharp.Core.Tests/KeenSharp.Core.Tests.csproj" />
     <Project Path="tests/KeenSharp.Native.Tests/KeenSharp.Native.Tests.csproj" />
     <Project Path="tests/KeenSharp.Testing.Tests/KeenSharp.Testing.Tests.csproj" />
