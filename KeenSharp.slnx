@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/CellBuffer.Benchmarks/CellBuffer.Benchmarks.csproj" />
+    <Project Path="benchmarks/CellBuffer.Footprint/CellBuffer.Footprint.csproj" />
   </Folder>
   <Folder Name="/spike/">
     <Project Path="spike/CellBuffer.Baseline/CellBuffer.Baseline.csproj" />

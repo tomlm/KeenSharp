@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Memory-footprint harness for the milestone 1 spike: runs one implementation (baseline, nogc, pooled) through a
+    fixed mixed terminal workload and prints one CSV line of throughput, GC and process-memory numbers.
+
+    Runs under the JIT (dotnet run -c Release) and as NativeAOT (dotnet publish -c Release -r win-x64); usage is in
+    Program.cs, and run-footprint.ps1 does both and tabulates repeated runs.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CellBuffer.Footprint</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Keep the trim and AOT analyzers on for plain builds too, so an AOT problem fails the regular build. -->
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!--
+    An SDK brings the NativeAOT compiler at its own runtime patch, and older 10.0 SDKs (10.0.204 brings 10.0.8) bring
+    one that NuGet audit fails: GHSA-p3jp-9v83-76w9, fixed in 10.0.14. With such an SDK, take the compiler (and the
+    NativeAOT runtime it builds in) from a patched release instead. Newer SDKs are left alone.
+  -->
+  <PropertyGroup>
+    <_FootprintILCompilerVersion>10.0.16</_FootprintILCompilerVersion>
+  </PropertyGroup>
+
+  <ItemGroup Condition="$([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '10.0.14'))">
+    <!-- Every TargetFramework's entry, but this project only targets net10.0, so only that one is used. -->
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="$(_FootprintILCompilerVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\spike\CellBuffer.Baseline\CellBuffer.Baseline.csproj" />
+    <ProjectReference Include="..\..\spike\CellBuffer.NoGC\CellBuffer.NoGC.csproj" />
+    <ProjectReference Include="..\..\spike\CellBuffer.Pooled\CellBuffer.Pooled.csproj" />
+  </ItemGroup>
+
+</Project>
