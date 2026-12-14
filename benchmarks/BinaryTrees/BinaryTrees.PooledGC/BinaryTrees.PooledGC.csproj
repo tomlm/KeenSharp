@@ -18,7 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The Keen# source this project is lowered from. It doesn't compile yet; shown here, never built. -->
+    <!-- The Keen# source this project is lowered from by hand. Shown here, not built: BinaryTrees.Keen compiles it. -->
     <None Include="..\binarytrees.ks" Link="binarytrees.ks" />
   </ItemGroup>
 

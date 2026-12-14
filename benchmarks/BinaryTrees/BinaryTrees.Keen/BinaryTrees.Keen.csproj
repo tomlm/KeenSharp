@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    binary-trees compiled by the Keen# compiler: ..\binarytrees.ks as written, with `using new Arena()`. TreeNode is
+    an arena class (its objects are recycled by the arena, which serves them through Arena.NewObject<T>), BottomUpTree
+    takes its caller's arena as a hidden ref parameter (`uses allocator`), and the worker's per-tree arena is hoisted
+    out of its loops. Program.cs is the benchmark harness (BenchHost), as in the other variants. Strict Patina checks
+    the lowered code (obj\<config>\keen\binarytrees.ks.cs).
+  -->
+  <Import Project="..\BinaryTrees.props" />
+
+  <PropertyGroup>
+    <RootNamespace>BinaryTrees.Keen</RootNamespace>
+    <!-- binarytrees.ks has a Main too: the published program's. The benchmark runs the harness. -->
+    <StartupObject>BinaryTrees.Keen.Program</StartupObject>
+    <!-- The .ks file is outside this folder, so turn on the Keen# compiler explicitly (Directory.Build.targets). -->
+    <KeenSharpHasKeenSources>true</KeenSharpHasKeenSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <KeenCompile Include="..\binarytrees.ks" Link="binarytrees.ks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
+    <!-- Only for [AllocationFree(false)] on the shared BenchHost. -->
+    <ProjectReference Include="..\..\..\src\KeenSharp.Annotations\KeenSharp.Annotations.csproj" />
+  </ItemGroup>
+
+</Project>

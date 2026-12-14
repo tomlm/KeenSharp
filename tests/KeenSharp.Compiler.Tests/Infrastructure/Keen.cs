@@ -33,6 +33,7 @@ internal static class Keen
         .Split(Path.PathSeparator)
         .Where(p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal) || Path.GetFileName(p) is "netstandard.dll" or "mscorlib.dll")
         .Append(typeof(Pool<>).Assembly.Location)
+        .Append(typeof(KeenSharp.Native.NativeArena).Assembly.Location)
         .Append(typeof(AllocationFreeAttribute).Assembly.Location)
         .Append(typeof(OwnedAttribute).Assembly.Location)
         .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
@@ -83,6 +84,7 @@ internal static class Keen
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable,
                 optimizationLevel: OptimizationLevel.Debug,
+                allowUnsafe: true,
                 specificDiagnosticOptions: s_strict.Value.Severities));
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count == 0,

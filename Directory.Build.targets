@@ -27,6 +27,8 @@
     <_KeenSharpInRepoKeenFiles>$([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.ks', System.IO.SearchOption.AllDirectories))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$(_KeenSharpInRepoKeenFiles.Replace('$(MSBuildProjectDirectory)', ''))</_KeenSharpInRepoKeenFiles>
     <_KeenSharpInRepoKeenFiles>$([System.Text.RegularExpressions.Regex]::Replace('$(_KeenSharpInRepoKeenFiles)', '(?&lt;=^|;)[\\/](bin|obj)[\\/][^;]*', '').Trim(';'))</_KeenSharpInRepoKeenFiles>
+    <!-- A project whose .ks files are outside its folder (KeenCompile items of its own) sets KeenSharpHasKeenSources. -->
+    <_KeenSharpInRepoKeenFiles Condition="'$(_KeenSharpInRepoKeenFiles)' == '' and '$(KeenSharpHasKeenSources)' == 'true'">(KeenCompile items)</_KeenSharpInRepoKeenFiles>
     <KeenSharpTooling Condition="'$(KeenSharpTooling)' == '' and ('$(_KeenSharpInRepoKeenFiles)' != '' or '$(KeenSharpCheckAllocations)' == 'true')">true</KeenSharpTooling>
   </PropertyGroup>
 
@@ -35,12 +37,17 @@
     <KeenSharpCompilerPath>$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\bin\$(Configuration)\net10.0\keensharp.dll</KeenSharpCompilerPath>
   </PropertyGroup>
 
-  <!-- A project with .ks files also builds the Keen# compiler from this repo first (keensharp, run out of process). -->
+  <!--
+    A project with .ks files also builds the Keen# compiler from this repo first (keensharp, run out of process). The
+    tools are built without the project's RuntimeIdentifier: KeenSharpCompilerPath and KeenSharpAllocationsToolPath
+    point at the portable build, which a RID-specific publish (NativeAOT) would otherwise leave stale.
+  -->
   <ItemGroup Condition="'$(KeenSharpTooling)' == 'true' and '$(_KeenSharpInRepoKeenFiles)' != ''">
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Compiler.Cli\KeenSharp.Compiler.Cli.csproj"
                       ReferenceOutputAssembly="false"
                       SkipGetTargetFrameworkProperties="true"
-                      SetConfiguration="Configuration=$(Configuration)" />
+                      SetConfiguration="Configuration=$(Configuration)"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(KeenSharpTooling)' == 'true'">
@@ -52,7 +59,8 @@
     <ProjectReference Include="$(MSBuildThisFileDirectory)src\KeenSharp.Analyzers.Allocations.Cli\KeenSharp.Analyzers.Allocations.Cli.csproj"
                       ReferenceOutputAssembly="false"
                       SkipGetTargetFrameworkProperties="true"
-                      SetConfiguration="Configuration=$(Configuration)" />
+                      SetConfiguration="Configuration=$(Configuration)"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishAot" />
   </ItemGroup>
 
   <Import Project="src\KeenSharp.Build\build\KeenSharp.Build.targets" Condition="'$(KeenSharpTooling)' == 'true'" />

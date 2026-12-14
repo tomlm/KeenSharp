@@ -102,6 +102,7 @@ The lowered C# is ordinary, readable C# that Patina strict checks.
 | KEEN007 | `move` into a parameter that only borrows: nothing would own the value (added in phase 1) |
 | KEEN008 | Info: `using var` on a value Keen# already drops at scope end (phase 2) |
 | KEEN009 | A `uses allocator` method called with no allocator in scope (phase 3) |
+| KEEN010 | An owned class that can't come from the arena asked for: `new(arena) C()` of a class whose drop does something (an arena never runs drops), a native class created without a `NativeArena`, a class allocated from both an `Arena` and a `NativeArena`, or a native class with a managed field (phase 3) |
 
 Use after move, implicit copies and leaks are Patina's (PAT002, PAT010, PAT001) and show up at `.ks` locations.
 
@@ -131,7 +132,7 @@ C# meaning, and a few existing .NET concepts are read as ownership or borrowing.
      KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
    - samples: pattern #6 and the full Router/Frame;
    - the terminal port, `spike/CellBuffer.Keen`, with its tests and benchmarks.
-3. **Phase 3, owned classes from a scope allocator** (the `binarytrees.ks` benchmark):
+3. **Phase 3, owned classes from a scope allocator** (done, Dec 2026, both backings; see [Phase 3 as built](#phase-3-as-built)):
    - **`new C(...)` routed by scope.** With an arena in scope that serves class instances, `new C(args)` lowers to
      a constructor run on memory from the arena: `ObjectArena<C>`-style recycled instances with a managed `Arena`, and with a
      `NativeArena` a struct-handle lowering of the class (the class becomes a struct; references become `C*` handles into
@@ -473,3 +474,144 @@ hand-written C# rings like `CellBuffer.Pooled`. Phase 1's request, a recognized 
   `OwnerArray<T>` can copy elements out, like any span.
 - A `readonly struct` with owned fields, records with owned fields, and a conditional-access consuming call
   (`b?.Build()`) are not handled.
+
+## Phase 3 as built
+
+Phase 3 is in `src/KeenSharp.Compiler` (`Allocators.cs`, where `new` finds an allocator; the arena-class facts in
+`OwnershipFacts`; `Lowerer.Phase3.cs` for the managed backing, `uses allocator` and hoisting; `Lowerer.Native.cs` for
+the native backing), `src/KeenSharp.Core` (`Arena.NewObject<T>()`, `IArenaObject<T>`, `IObjectAllocator`),
+`benchmarks/BinaryTrees/BinaryTrees.Keen` and `BinaryTrees.KeenNative`, and the tests in
+`tests/KeenSharp.Compiler.Tests` (`Phase3LoweringTests`, and desugar tests for `uses allocator` and `new(x) C(...)`),
+`tests/KeenSharp.Core.Tests` (`ArenaObjectTests`) and `tests/BinaryTrees.Tests`.
+
+### binarytrees.ks
+
+`benchmarks/BinaryTrees/binarytrees.ks` compiles with both backings. `BinaryTrees.Keen` builds it as written
+(`using new Arena()`); `BinaryTrees.KeenNative` builds the same file with `global using Arena =
+KeenSharp.Native.NativeArena;` in its harness, which is the one-line switch to `using new NativeArena()` made as a
+build setting (a using alias wins over the `KeenSharp.Arena` the file imports). Both print `expected/n10.txt` with 1, 3,
+4 and 8 workers, and the closed form at n = 14 and n < 6 (`tests/BinaryTrees.Tests`). The managed worker allocates
+only while its arena grows to the largest tree, and the native worker allocates nothing. The lowered code is
+`PooledGC`'s and `NoGC`'s structure: one arena per worker, hoisted out of both loops, reset after every tree, and
+`BottomUpTree` taking it as a `ref` parameter. Benchmarks: [the binary-trees README](../benchmarks/BinaryTrees/README.md#results-depth-21).
+
+Changes to the `.ks` file: `Main` became `Main(args) => Run(n, workers: 4, Console.Out)`, so the harness (BenchHost:
+`--workers`, `\n` line endings, `--stats`) and the tests can call `Run`; `Worker` is `internal` for the allocation
+tests; and the workers run under `Parallel.For` instead of `Task.Run` plus `Task.WaitAll`. The last is a language
+gap, not harness plumbing: the `Task.Run` lambdas borrow the owned `checks` array, and Patina can't see that
+`Task.WaitAll` joins them before `checks` is dropped (PAT021); `Task.WaitAll(tasks)` also doesn't bind once `tasks` is
+an `OwnedArray<Task>`. `Parallel.For` returns when every worker has, so the borrow is scoped to the call.
+
+### How the rules came out
+
+| `.ks` | Lowered with `Arena` | Lowered with `NativeArena` |
+| --- | --- | --- |
+| `class TreeNode { TreeNode? left, right; ... }` | `class TreeNode : global::KeenSharp.IArenaObject<global::N.TreeNode>`, plus a blank constructor for the arena, `__KeenInit` and `__KeenNew` (below); not `[Owned]`, no `Dispose` | `unsafe struct TreeNode { TreeNode* left, right; ... }`, constructors replaced by `__KeenInit` and `__KeenNew` |
+| `public TreeNode(TreeNode? l, TreeNode? r) { left = l; right = r; }` | kept, and `private TreeNode __KeenInit(TreeNode? l, TreeNode? r) { left = l; right = r; return this; }` | `private void __KeenInit(TreeNode* l, TreeNode* r) { left = l; right = r; }` |
+| | `static TreeNode __KeenNew<__TKeenAlloc>(ref __TKeenAlloc __keenAlloc, ...) where __TKeenAlloc : struct, IObjectAllocator => __keenAlloc.NewObject<TreeNode>().__KeenInit(...)` | `static TreeNode* __KeenNew<__TKeenAlloc>(ref __TKeenAlloc __keenAlloc, ...) where __TKeenAlloc : struct, IAllocator { var p = Allocator.New<TreeNode, __TKeenAlloc>(ref __keenAlloc); p->__KeenInit(...); return p; }` |
+| `new TreeNode(a, b)` (an arena in scope) | `global::N.TreeNode.__KeenNew(ref __keenAlloc0, a, b)` | the same |
+| `static TreeNode BottomUpTree(int d) uses allocator` | `static TreeNode BottomUpTree<__TKeenAlloc>(ref __TKeenAlloc __keenAlloc, int d) where __TKeenAlloc : struct, global::KeenSharp.IObjectAllocator` | `static TreeNode* BottomUpTree<...>(...) where __TKeenAlloc : struct, global::KeenSharp.Native.IAllocator` |
+| `TreeNode.BottomUpTree(d)` | `TreeNode.BottomUpTree(ref __keenAlloc0, d)` (the innermost allocator) | the same |
+| `left is null ? 1 : 1 + left.ItemCheck() + right!.ItemCheck()` | unchanged | `left == null ? 1 : 1 + left->ItemCheck() + right->ItemCheck()` |
+| `for (...) { using new Arena(); body }` | `var __keenAlloc0 = new Arena(); try { for (...) { try { body } finally { __keenAlloc0.Reset(); } } } finally { __keenAlloc0.Dispose(); }` | the same, with a `NativeArena` |
+| `new(scratch) Node(1)` | `global::N.Node.__KeenNew(ref scratch, 1)` | the same |
+
+`KeenSharp.Core` gained `Arena.NewObject<T>() where T : class, IArenaObject<T>`: the arena keeps a list of reusable
+objects per class beside its byte chunks (each class gets a process-wide slot number), creates objects with `T.CreateForArena()`
+only while it grows, and makes them all available again at `Reset()`; after warm-up a build-and-reset cycle allocates
+nothing. `IArenaObject<TSelf>` (`static abstract TSelf CreateForArena()`) and the `ArenaObjectTag` parameter of the blank
+constructor are what the compiler writes against; `IObjectAllocator` is what the hidden allocator is constrained to.
+`Arena` implements it. KeenSharp.Native was unchanged: the native lowering uses `Allocator.New<T, TAlloc>` and
+`IAllocator` as `NoGC` does.
+
+### Decisions
+
+- **Drop elision is decided per type, not per allocation site.** An owned `.ks` class is an *arena class* when some
+  `new` of it has an allocator serving objects in scope (or an arena class owns it through a field) and its drop does
+  nothing: no `Dispose`, no allocator, no owned array or resource, only fields of other arena classes or of types that
+  aren't owned. Then no value of the class is dropped, wherever it came from: values from an arena are freed with the
+  arena, and a value from plain `new` with no arena in scope is a GC object whose drop would have done nothing anyway.
+  Tracking it per site would need an analysis of where each value came from through returns, fields, parameters and
+  `uses allocator` calls, plus either a runtime flag per object or two lowerings of the class. The per-type rule gives
+  the hand lowering exactly: the class is not `[Owned]` or `IDisposable` and has no drops, and there are no drops of
+  its locals or parameters.
+- **An owned class whose drop does something isn't served by an arena:** with `using new Arena()` in scope it still
+  comes from the heap and is dropped as before, because an arena never runs drops (Rust's bumpalo leaks them instead).
+  Only an explicit `new(arena) C()` of such a class is an error (KEEN010). This also covers design.md's "typed
+  allocator beats a catch-all": `Pool<T>` serves arrays and `Arena` serves objects, so they never compete.
+- **How `Arena` serves classes:** the scope's one `Arena` holds a typed object list per class (above), rather than
+  one `ObjectArena<C>` per class next to it as the hand lowering does. A `uses allocator` callee then needs one hidden
+  parameter, whatever classes it and its callees allocate, and the arena's `Reset`/`Dispose` covers them all.
+- **Constructors on reused objects.** `__KeenInit` first resets every field (and settable auto-property) to its
+  initializer or `default`, except those the constructor sets in its leading statements `this.f = value;` whose value
+  doesn't read the object (so `TreeNode` resets nothing). Then the body runs, `return;` becomes `return this;`, and a
+  `: this(...)` constructor calls the other `__KeenInit` first. Instance fields of an arena class lose `readonly`.
+  `__KeenNew` is a static method so the arguments are evaluated before the object is taken, as `new` does. The native
+  blocks come zeroed, so native `__KeenInit` runs only the field initializers and the body.
+- **`uses allocator`** desugars to `[global::__KeenUsesAllocator]` on the method (removed again when lowering). The
+  lowering adds the hidden type parameter last and `ref __TKeenAlloc __keenAlloc` first (after `this` on an extension
+  method). The caller's allocator sits between the method's blocks and its class in the resolution order: an
+  explicit `new(x)`, then the innermost block allocator, then the caller's allocator, then class allocators. A local
+  function is its own method (the block search stops there), and a lambda can't reach its method's hidden `ref`
+  parameter. The constraint is `IObjectAllocator`, or `KeenSharp.Native.IAllocator` when the method's callers give
+  it a `NativeArena`.
+- **Hoisting** applies to an unnamed block allocator with a public `Reset()` (`Arena`, `NativeArena`) that is the first
+  statement of a loop body. It moves before the outermost enclosing loop of the same function whose body doesn't
+  declare a local its initializer uses (`using new Arena(64 * depth)` stays inside the `depth` loop), and the rest of
+  the body runs in `try { } finally { Reset(); }`, so `continue`, `break` and exceptions reset it too. Named allocators
+  aren't hoisted: code may reset or pass them itself.
+- **Native classes are per type too.** A class allocated from a `NativeArena`, directly or in a `uses allocator` method
+  that its callers give one (the backings each such method is given are a fixpoint over the call graph), becomes a
+  struct. Then every `new` of it needs a `NativeArena` (KEEN010 otherwise), and it can't also come from an `Arena`.
+  Only `NativeArena` serves objects: it zeroes its blocks and frees them all at once, while `NativeHeap` frees
+  individually and would need per-object drops. Once a compilation has a native class, every top-level type in its
+  `.ks` files is `unsafe`.
+- **Build:** a project whose `.ks` files are outside its folder sets `KeenSharpHasKeenSources` so
+  `Directory.Build.targets` turns the Keen# compiler on (BinaryTrees.Keen lists `..\binarytrees.ks` as a
+  `KeenCompile` item).
+
+### Patina interplay
+
+1. **Arena classes are not tracked.** They aren't `[Owned]`, so Patina has nothing to say about them, with no false
+   positives and no checks either: `move` of an arena-class variable doesn't clear it, a use after `move` isn't
+   reported, and handing one to a new owner needs no `move` (binarytrees.ks's `this.left = left;` compiles, where an
+   owned class would get KEEN006). `Arena.NewObject<T>()` is an instance method with no `[return: AllocatedFrom]`, so
+   its result is a borrow of the arena.
+2. **The hidden allocator is a generic `ref` parameter**, which Patina accepts for an `[Owned]` type argument (`Arena`
+   and `NativeArena` are owned): a generic method that takes its type parameter only by reference doesn't copy it, so
+   there is no PAT026.
+3. **Hoisted arenas** are ordinary owned locals, disposed in a `finally`; `Reset()` is `[InvalidatesBorrows]`.
+4. **Borrows across threads (PAT021).** Lambdas given to `Task.Run` that borrow an owned local are reported when the
+   local is dropped, even after `Task.WaitAll` on those tasks. That is right in general and the reason binarytrees.ks
+   uses `Parallel.For`. A Patina change that would help: treat waiting on the tasks (`Task.WaitAll`, `await
+   Task.WhenAll`) as the end of the lambdas' borrows.
+5. **Native handles** are raw pointers, which Patina tracks only from `NativeMemory.Alloc` and the like;
+   `Allocator.New<T, TAlloc>` hands out blocks the arena owns, as in `NoGC`. Quiet.
+
+No lowered file needs a pragma; the solution builds with 0 warnings under strict Patina.
+
+### Not handled in phase 3
+
+- **Lifetimes.** Nothing checks that a value from an arena doesn't outlive it (design.md's lifetime rules): returning a
+  node from the block that owns its arena, or storing it somewhere longer-lived, compiles. With `Arena` the object is
+  then reused by the next allocation (a stale reference sees someone else's fields); with `NativeArena` it is a dangling
+  pointer into freed or reused native memory. This is the largest gap before arena classes are safe.
+- **Arena classes** can't have a base class (other than `object`) or derived classes, be abstract, have a primary
+  constructor, a get-only or `init` auto-property, a field-like event or a `Dispose`, or own anything that needs a drop.
+  Each of these makes the class an ordinary owned class (heap-allocated in an arena scope; KEEN010 for `new(arena)`).
+  `new C(...) { X = 1 }` with an object initializer comes from the heap (KEEN010 for a native class).
+- **Native classes** can't be generic. On a handle only member access, `is null`, `is not null`, `==`/`!=`, `!` and
+  passing it around work: `?.`, `??`, other patterns, interfaces, virtual methods and `return this` from a fluent method
+  are not lowered. A handle can't be a generic type argument (`List<TreeNode*>` is C#'s CS0306), can't be used in
+  `async` methods or iterators, and C# files can't use a `.ks` native class. Dropping is never needed: only
+  `NativeArena` serves native classes.
+- **`uses allocator`** isn't supported on constructors, lambdas, or methods used as method groups (delegates). Virtual,
+  abstract and interface methods get the generic hidden parameter like any other, untested. A method whose callers
+  give it both an `Arena` and a `NativeArena` is KEEN010.
+- Hoisting is only for the first statement of a loop body, and only for unnamed allocators.
+- **Performance:** the compiled native program is 10–14% slower than the hand-written `NoGC`, and the cause is the
+  generic hidden allocator parameter (bisected in [the binary-trees README](../benchmarks/BinaryTrees/README.md#results-depth-21)).
+  Passing the concrete allocator type when every caller gives a `uses allocator` method the same one would close it.
+  The managed output is within noise of `PooledGC`.
+- Owned arrays still don't convert to `T[]` or spans, so `Task.WaitAll(tasks)` on an `OwnedArray<Task>` doesn't bind
+  (write `tasks.AsSpan()`).

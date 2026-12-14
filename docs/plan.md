@@ -60,7 +60,8 @@ These don't block milestone 2; most become easier or unnecessary once the compil
 ## Sample: binary-trees (Dec 2026)
 
 [benchmarks/BinaryTrees](../benchmarks/BinaryTrees/README.md) is the Benchmarks Game's binary-trees in four forms. The
-first is the target Keen# program, `binarytrees.ks`, which doesn't compile yet. The others are the published fastest
+first is the target Keen# program, `binarytrees.ks`, which the compiler builds since milestone 2's phase 3, with each
+backing (`BinaryTrees.Keen`, `BinaryTrees.KeenNative`). The others are the published fastest
 C# program (the GC baseline), and the `.ks` file lowered by hand for the managed backing (`using new Arena()`,
 project `BinaryTrees.PooledGC`) and the native one (`using new NativeArena()`, project `BinaryTrees.NoGC`). Both make
 no GC allocations after warm-up. Rust #5 (bumpalo) is there for comparison. `run-binarytrees.ps1` runs them all (JIT, NativeAOT, Rust) and

@@ -4,7 +4,8 @@
     Times binary-trees with hyperfine: the C# variants as NativeAOT against like-for-like Rust programs.
 
 .DESCRIPTION
-    Builds the three C# variants as NativeAOT (win-x64) and the Rust programs (cargo build --release), checks every
+    Builds the C# variants (the GC baseline, the hand-written Keen# lowerings, and binarytrees.ks compiled by the Keen#
+    compiler with each backing) as NativeAOT (win-x64) and the Rust programs (cargo build --release), checks every
     program's output at the chosen depth against expected/n<Depth>.txt (when it exists), then runs hyperfine on two
     groups, each command in its own process with -N (no shell):
 
@@ -48,7 +49,7 @@ $cargo = Find-Tool 'cargo' @("$env:USERPROFILE\.cargo\bin\cargo.exe")
 $cargoDir = Split-Path $cargo
 if ($env:PATH -notlike "*$cargoDir*") { $env:PATH = "$cargoDir;$env:PATH" }
 
-$csharp = @('CSharpGC', 'PooledGC', 'NoGC')
+$csharp = @('CSharpGC', 'PooledGC', 'NoGC', 'Keen', 'KeenNative')
 $exe = @{}
 foreach ($v in $csharp) {
     $exe[$v] = Join-Path $PSScriptRoot "BinaryTrees.$v/bin/Release/net10.0/$rid/publish/BinaryTrees.$v.exe"
@@ -106,6 +107,8 @@ foreach ($group in $Groups) {
             @{ Name = "C# GC (NativeAOT, $Threads workers, $gcLabel)"; Cmd = "`"$($exe['CSharpGC'])`" $Depth --workers $Threads" }
             @{ Name = "Keen# PooledGC lowering (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['PooledGC'])`" $Depth --workers $Threads" }
             @{ Name = "Keen# NoGC lowering (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['NoGC'])`" $Depth --workers $Threads" }
+            @{ Name = "Keen# compiled, Arena (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['Keen'])`" $Depth --workers $Threads" }
+            @{ Name = "Keen# compiled, NativeArena (NativeAOT, $Threads workers)"; Cmd = "`"$($exe['KeenNative'])`" $Depth --workers $Threads" }
         )
     }
     else {
@@ -116,6 +119,8 @@ foreach ($group in $Groups) {
             @{ Name = "C# GC (NativeAOT, 1 worker, $gcLabel)"; Cmd = "`"$($exe['CSharpGC'])`" $Depth --workers 1" }
             @{ Name = 'Keen# PooledGC lowering (NativeAOT, 1 worker)'; Cmd = "`"$($exe['PooledGC'])`" $Depth --workers 1" }
             @{ Name = 'Keen# NoGC lowering (NativeAOT, 1 worker)'; Cmd = "`"$($exe['NoGC'])`" $Depth --workers 1" }
+            @{ Name = 'Keen# compiled, Arena (NativeAOT, 1 worker)'; Cmd = "`"$($exe['Keen'])`" $Depth --workers 1" }
+            @{ Name = 'Keen# compiled, NativeArena (NativeAOT, 1 worker)'; Cmd = "`"$($exe['KeenNative'])`" $Depth --workers 1" }
         )
     }
 

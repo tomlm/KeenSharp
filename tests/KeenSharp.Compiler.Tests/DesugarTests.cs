@@ -48,8 +48,30 @@ public class DesugarTests
     [InlineData("var a = new(this.pools.Large) Line[n][];", "var a = global::__KeenMarkers.NewIn(this.pools.Large, new Line[n][]);")]
     [InlineData("var a = new(p) List<int>[2];", "var a = global::__KeenMarkers.NewIn(p, new List<int>[2]);")]
     [InlineData("Point p = new(1, 2); var q = new() { X = 1 };", "Point p = new(1, 2); var q = new() { X = 1 };")]
+    // Phase 3: an object from an allocator.
+    [InlineData("var n = new(arena) Node(1, null);", "var n = global::__KeenMarkers.NewObjectIn(arena, new Node(1, null));")]
+    [InlineData("var n = new(this.scratch) N.Node<int>(a, f(b));", "var n = global::__KeenMarkers.NewObjectIn(this.scratch, new N.Node<int>(a, f(b)));")]
     public void New_From_An_Allocator(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
+
+    [Theory]
+    [InlineData("static Node Make(int d) uses allocator => new Node(d);", "[global::__KeenUsesAllocator] static Node Make(int d) => new Node(d);")]
+    [InlineData("[Pure] public int[] Make<T>(T d) uses allocator where T : struct { }", "[Pure] [global::__KeenUsesAllocator] public int[] Make<T>(T d) where T : struct { }")]
+    [InlineData("class C { int x; Node M() uses allocator; }", "class C { int x; [global::__KeenUsesAllocator] Node M(); }")]
+    [InlineData("void Run() { var a = 1; Node Make() uses allocator { return new Node(a); } }", "void Run() { var a = 1; [global::__KeenUsesAllocator] Node Make() { return new Node(a); } }")]
+    // 'uses' elsewhere is an identifier.
+    [InlineData("var uses = 1; Count(uses, allocator);", "var uses = 1; Count(uses, allocator);")]
+    public void Uses_Allocator(string keen, string expected)
+        => Assert.Equal(expected, Desugar(keen));
+
+    [Fact]
+    public void Uses_Allocator_On_Its_Own_Line_Keeps_The_Lines()
+    {
+        const string keen = "class C\n{\n    public static Node Make(int d) uses allocator\n        => new Node(d);\n}\n";
+        var text = Desugar(keen);
+        Assert.Equal(keen.Split('\n').Length, text.Split('\n').Length);
+        Assert.Equal("class C\n{\n    [global::__KeenUsesAllocator] public static Node Make(int d)\n        => new Node(d);\n}\n", text);
+    }
 
     /// <summary>
     /// <c>move this</c> as a parameter was an earlier draft's consuming method. It is KEEN001 now, naming the attribute

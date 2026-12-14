@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Builds and runs the binary-trees variants (C# GC baseline, Keen# PooledGC and NoGC lowerings, Rust #5) and
+    Builds and runs the binary-trees variants (C# GC baseline, Keen# PooledGC and NoGC lowerings, binarytrees.ks as
+    compiled by the Keen# compiler with each backing, Rust #5) and
     tabulates wall time, CPU time, peak working set and GC counts.
 
 .DESCRIPTION
-    Builds the three C# variants for the JIT (Release) and publishes them as NativeAOT (win-x64 by default), and
+    Builds the C# variants for the JIT (Release) and publishes them as NativeAOT (win-x64 by default), and
     builds the Rust project if cargo is available (on PATH or in %USERPROFILE%\.cargo\bin; skipped with a message
     otherwise). Then runs every variant -Runs times per mode at -Depth, each run in its own process, and checks each
     run's output against the expected output (computed; equal to expected/n10.txt and expected/n21.txt).
@@ -29,7 +30,7 @@
 param(
     [ValidateRange(0, 30)] [int] $Depth = 21,
     [ValidateRange(1, 1000)] [int] $Runs = 3,
-    [ValidateSet('csharpgc', 'pooledgc', 'nogc', 'rust')] [string[]] $Variants = @('csharpgc', 'pooledgc', 'nogc', 'rust'),
+    [ValidateSet('csharpgc', 'pooledgc', 'nogc', 'keen', 'keennative', 'rust')] [string[]] $Variants = @('csharpgc', 'pooledgc', 'nogc', 'keen', 'keennative', 'rust'),
     [ValidateSet('jit', 'aot')] [string[]] $Modes = @('jit', 'aot'),
     [ValidateRange(0, 1024)] [int] $Workers = 4,
     [switch] $WorkstationGC,
@@ -45,6 +46,8 @@ $projects = @{
     csharpgc = 'BinaryTrees.CSharpGC'
     pooledgc = 'BinaryTrees.PooledGC'
     nogc     = 'BinaryTrees.NoGC'
+    keen       = 'BinaryTrees.Keen'
+    keennative = 'BinaryTrees.KeenNative'
 }
 $dotnetVariants = @($Variants | Where-Object { $projects.ContainsKey($_) })
 
