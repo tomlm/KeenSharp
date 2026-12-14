@@ -153,6 +153,155 @@ public class DiagnosticTests
     }
 
     [Fact]
+    public void KEEN001_Move_Of_An_Element_Of_A_List_Is_A_Property()
+    {
+        var code = """
+            public static class T
+            {
+                public static Res M(System.Collections.Generic.List<Res> list) => take list[0];
+            }
+            """;
+        Assert.Equal([At("KEEN001", code, "take", "take")], KeenErrors(code));
+    }
+
+    [Fact]
+    public void KEEN003_New_Array_Without_An_Allocator_At_NoGC()
+    {
+        var code = """
+            public static class T
+            {
+                public static int M()
+                {
+                    var a = new int[4];
+                    return a.Length;
+                }
+            }
+            """;
+        Assert.Equal([At("KEEN003", code, "new int", "new")], KeenErrors(code, "[assembly: KeenSharp.NoGC]"));
+        Assert.Empty(KeenErrors(code, "[assembly: KeenSharp.PooledGC]"));
+    }
+
+    [Fact]
+    public void KEEN003_Is_Not_Reported_When_An_Allocator_Serves_The_Array()
+        => Assert.Empty(KeenErrors("""
+            public static class T
+            {
+                public static int M(Pool<int> pool)
+                {
+                    using new Pool<int>(capacity: 1, slotLength: 4);
+                    var a = new int[4];
+                    var b = new(pool) int[2];
+                    return a.Length + b.Length;
+                }
+            }
+            """, "[assembly: KeenSharp.NoGC]"));
+
+    [Fact]
+    public void KEEN004_A_Consuming_Method_On_A_Variable_Without_Move()
+    {
+        var code = """
+            public class Builder
+            {
+                public int Build(move this) => 1;
+            }
+
+            public static class T
+            {
+                public static int M()
+                {
+                    var b = new Builder();
+                    var c = new Builder();
+                    var ok = (move c).Build() + new Builder().Build();
+                    return b.Build() + ok;
+                }
+            }
+            """;
+        Assert.Equal([At("KEEN004", code, "b.Build()", "b.Build")], KeenErrors(code));
+    }
+
+    [Fact]
+    public void KEEN005_Two_Unnamed_Allocators_For_One_Type()
+    {
+        var code = """
+            public class C
+            {
+                using new Pool<int>(capacity: 1);
+                using Pool<int> named = new(capacity: 2);
+                using new Pool<byte>(capacity: 1);
+
+                public void M()
+                {
+                    using new Pool<long>(capacity: 1);
+                    using new Pool<long>(capacity: 2);
+                }
+            }
+            """;
+        Assert.Equal(
+            [At("KEEN005", code, "named", "named"), At("KEEN005", code, "Pool<long>(capacity: 2)", "using")],
+            KeenErrors(code));
+    }
+
+    [Fact]
+    public void KEEN005_Two_Named_Allocators_Make_A_Plain_New_Ambiguous()
+    {
+        var code = """
+            public class C
+            {
+                using Pool<int> small = new(capacity: 1, slotLength: 4);
+                using Pool<int> large = new(capacity: 1, slotLength: 64);
+
+                public int M()
+                {
+                    var a = new(large) int[64];
+                    var b = new int[4];
+                    return a.Length + b.Length;
+                }
+            }
+            """;
+        Assert.Equal([At("KEEN005", code, "new int[4]", "new")], KeenErrors(code));
+    }
+
+    [Fact]
+    public void KEEN006_An_Owned_Array_Passed_To_An_Owning_Parameter_Without_Move()
+    {
+        var code = """
+            public static class T
+            {
+                static void Keep(byte[] bytes) { }
+
+                public static void M()
+                {
+                    var bytes = new byte[4];
+                    Keep(bytes);
+                }
+            }
+            """;
+        Assert.Equal([At("KEEN006", code, "Keep(bytes)", "bytes)")], KeenErrors(code));
+    }
+
+    [Fact]
+    public void KEEN008_Using_On_A_Value_Keen_Drops_Anyway_Is_Info()
+    {
+        var code = """
+            public static class T
+            {
+                public static long M()
+                {
+                    using var stream = new System.IO.MemoryStream();
+                    using var res = new Res();
+                    return stream.Length;
+                }
+            }
+            """;
+        var result = Keen.Lower(Types + code);
+        Assert.False(result.HasErrors);
+        Assert.All(result.Diagnostics, d => Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Info, d.Severity));
+        Assert.Equal(
+            [At("KEEN008", code, "MemoryStream", "using"), At("KEEN008", code, "new Res", "using")],
+            KeenErrors(code));
+    }
+
+    [Fact]
     public void Correct_Code_Has_No_Keen_Diagnostics()
         => Assert.Empty(KeenErrors("""
             public static class T
@@ -237,6 +386,27 @@ public class DiagnosticTests
                     var a = new Res();
                     for (var i = 0; i < 2; i++)
                         S.Keep(move a);
+                }
+            }
+            """));
+
+    /// <summary>Pattern #6 (consuming builder): using the builder after a consuming call is PAT002 at the use.</summary>
+    [Fact]
+    public async Task Use_After_A_Consuming_Call_Is_PAT002()
+        => Assert.Equal([$"PAT002 Test.keen:{First + 12}"], await PatinaAsync("""
+            public class Builder
+            {
+                public Res Build(move this) => new Res();
+                public int Count => 1;
+            }
+
+            public static class T
+            {
+                public static int M()
+                {
+                    var b = new Builder();
+                    var r = (move b).Build();
+                    return b.Count + r.Value;
                 }
             }
             """));
@@ -348,6 +518,48 @@ public class DiagnosticTests
             Assert.Equal("KS001", violation.Rule.Id);
             Assert.Equal("Test.keen", violation.File);
             Assert.Equal(8, violation.Line);
+        }
+    }
+
+    [Fact]
+    public void Owned_Arrays_And_Allocators_Pass_The_Verifier_At_PooledGC()
+    {
+        var built = Keen.Build("""
+            using KeenSharp;
+            [assembly: KeenSharp.PooledGC]
+
+            public struct Line
+            {
+                public int[] Cells;
+            }
+
+            public class Grid
+            {
+                using new Pool<int>(capacity: 8, slotLength: 16);
+                private Line[] _lines;
+
+                [AllowGC("setup")]
+                public Grid() { _lines = new Line[4]; }
+
+                public void Fill(int i, int n) => _lines[i].Cells = new int[n];
+
+                public int Sum(int n)
+                {
+                    var scratch = new int[n];
+                    var total = 0;
+                    for (var i = 0; i < n; i++)
+                        total += scratch[i] + i;
+                    return total;
+                }
+            }
+            """);
+        var (pe, pdb) = Keen.Emit(built);
+        using (pe)
+        using (pdb)
+        {
+            var result = AllocationVerifier.Verify(pe, pdb);
+            Assert.True(result.WasChecked);
+            Assert.Empty(result.Violations);
         }
     }
 

@@ -21,7 +21,41 @@ public class DesugarTests
     [InlineData("var old = take _buffer;", "var old = global::__KeenMarkers.Take(_buffer);")]
     [InlineData("x = take a.b.c;", "x = global::__KeenMarkers.Take(a.b.c);")]
     [InlineData("Pair(move a, move b);", "Pair(global::__KeenMarkers.Move(a), global::__KeenMarkers.Move(b));")]
+    // Phase 2: the operand may be an element or a call; the lowering decides whether it can be moved from.
+    [InlineData("Send(move items[i]);", "Send(global::__KeenMarkers.Move(items[i]));")]
+    [InlineData("a[0] = take a[i + 1];", "a[0] = global::__KeenMarkers.Take(a[i + 1]);")]
+    [InlineData("x = take LineAt(i).Cells;", "x = global::__KeenMarkers.Take(LineAt(i).Cells);")]
+    [InlineData("x = take a[move i];", "x = global::__KeenMarkers.Take(a[global::__KeenMarkers.Move(i)]);")]
     public void Move_And_Take(string keen, string expected)
+        => Assert.Equal(expected, Desugar(keen));
+
+    [Theory]
+    // In a class or struct body, 'using' declares an allocator field.
+    [InlineData("class C { using new Pool<int>(4, 8); }", "class C { [global::__KeenAllocator] Pool<int> __keenAlloc0 = new Pool<int>(4, 8); }")]
+    [InlineData("struct S { using Pool<int> pool; }", "struct S { [global::__KeenAllocator] Pool<int> pool; }")]
+    [InlineData("[A(1)] public sealed class C : I { using Pool<byte> p = new(1); }", "[A(1)] public sealed class C : I { [global::__KeenAllocator] Pool<byte> p = new(1); }")]
+    // In a block, the unnamed form becomes a using declaration; the named one already is one.
+    [InlineData("void M() { using new Pool<int>(4); }", "void M() { using var __keenAlloc0 = new Pool<int>(4); }")]
+    [InlineData("void M() where T : class { using Pool<int> p = new(4); }", "void M() where T : class { using Pool<int> p = new(4); }")]
+    // Using directives and statements are untouched.
+    [InlineData("using System; namespace N { using X = Y; }", "using System; namespace N { using X = Y; }")]
+    [InlineData("void M() { using (var s = Open()) { } using var t = Open(); }", "void M() { using (var s = Open()) { } using var t = Open(); }")]
+    public void Allocator_Declarations(string keen, string expected)
+        => Assert.Equal(expected, Desugar(keen));
+
+    [Theory]
+    [InlineData("var a = new(pool) byte[n];", "var a = global::__KeenMarkers.NewIn(pool, new byte[n]);")]
+    [InlineData("var a = new(this.pools.Large) Line[n][];", "var a = global::__KeenMarkers.NewIn(this.pools.Large, new Line[n][]);")]
+    [InlineData("var a = new(p) List<int>[2];", "var a = global::__KeenMarkers.NewIn(p, new List<int>[2]);")]
+    [InlineData("Point p = new(1, 2); var q = new() { X = 1 };", "Point p = new(1, 2); var q = new() { X = 1 };")]
+    public void New_From_An_Allocator(string keen, string expected)
+        => Assert.Equal(expected, Desugar(keen));
+
+    [Theory]
+    [InlineData("public R Build(move this) { }", "public R Build(global::__KeenThis __keenThis = default) { }")]
+    [InlineData("public B Url(move this, string u) => this;", "public B Url(string u, global::__KeenThis __keenThis = default) => this;")]
+    [InlineData("T Open<T>(move this) where T : new() { }", "T Open<T>(global::__KeenThis __keenThis = default) where T : new() { }")]
+    public void Consuming_Methods(string keen, string expected)
         => Assert.Equal(expected, Desugar(keen));
 
     [Fact]
@@ -119,11 +153,12 @@ public class DesugarTests
     }
 
     [Theory]
-    [InlineData("Send(move GetFrame());", "move GetFrame(", "a call")]
-    [InlineData("Send(move frames[0]);", "move frames[", "an element access")]
     [InlineData("Send(move new Frame());", "move new", "A temporary")]
-    [InlineData("var x = take this;", "take this", "not supported yet")]
+    [InlineData("var x = take this;", "take this", "first parameter of a method")]
+    [InlineData("Send(move this);", "move this", "consuming method")]
     [InlineData("gc { a();", "gc", "no closing")]
+    [InlineData("class C { using new; }", "using", "An allocator declaration")]
+    [InlineData("class C { R M(move this, params int[] x) { } }", "move this", "'params'")]
     public void Malformed_Forms_Are_KEEN001(string keen, string at, string message)
     {
         var result = Desugarer.Desugar(keen, "Test.keen");

@@ -10,6 +10,7 @@ public static class Program
     {
         DropSample.Run();
         TakeSample.Run();
+        BuilderSample.Run();
         RouterSample.Run();
         Console.WriteLine("done");
         return 0;

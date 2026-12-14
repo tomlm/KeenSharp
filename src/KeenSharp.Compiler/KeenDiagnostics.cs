@@ -23,6 +23,24 @@ public static class KeenDiagnostics
         "KEEN002", "'take' needs a field", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     /// <summary>
+    /// KEEN003: <c>new T[n]</c> with no allocator in scope that serves <c>T[]</c>, at a level that forbids the managed
+    /// default (<c>ArrayPool&lt;T&gt;.Shared</c>): <c>[assembly: NoGC]</c>.
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN003_NoAllocator = new(
+        "KEEN003", "No allocator serves this array", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>KEEN004: a consuming method (<c>move this</c>) called on a receiver that is neither <c>move x</c> nor a temporary.</summary>
+    public static readonly DiagnosticDescriptor KEEN004_ConsumingReceiver = new(
+        "KEEN004", "A consuming method needs 'move' on its receiver", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>
+    /// KEEN005: two allocators serve the same type in one scope and one of them is unnamed (it could never be selected),
+    /// or two named ones both could serve a plain <c>new</c>.
+    /// </summary>
+    public static readonly DiagnosticDescriptor KEEN005_AmbiguousAllocator = new(
+        "KEEN005", "Two allocators serve the same type", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>
     /// KEEN006: an owned local or parameter handed to a new owner (an owning parameter, an owned field) without
     /// <c>move</c>. Patina accepts the implicit transfer, but the compiler would still drop the local at scope end.
     /// </summary>
@@ -35,4 +53,8 @@ public static class KeenDiagnostics
     /// </summary>
     public static readonly DiagnosticDescriptor KEEN007_MoveIntoBorrow = new(
         "KEEN007", "'move' into a borrowing parameter", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    /// <summary>KEEN008 (info): <c>using var</c> on a value Keen# already drops at scope end. It still compiles, as C#.</summary>
+    public static readonly DiagnosticDescriptor KEEN008_RedundantUsing = new(
+        "KEEN008", "'using' is redundant on an owned value", "{0}", Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
 }

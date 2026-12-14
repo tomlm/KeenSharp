@@ -183,3 +183,13 @@ the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over p
 - **No VT parser:** the benchmarks drive the buffer directly, not through a parser.
 - **Single machine:** the numbers come from one laptop, and its run-to-run variance is visible in the error
   columns.
+
+## Milestone 2: the Keen# port
+
+`spike/CellBuffer.Keen` is `CellBuffer.Pooled` written in Keen# (`KeenTerminal.keen`, no hand-written `Dispose`
+calls), compiled by the Keen# compiler and verified at `PooledGC` (96 methods, 0 violations, no `[AllowGC]` sites). It
+passes the same behavior tests, differential fuzzer and allocation tests. Against the hand-written `Pooled` it
+allocates the same (nothing in steady state) and runs within noise on print, erase, resize and scroll at capacity;
+region scrolls and scroll-downs are 9–15% slower (line moves go through `Own.Take` and `Drop.Replace`). Numbers and
+settings are in [milestone2.md, "Phase 2 as built"](milestone2.md#phase-2-as-built).
+

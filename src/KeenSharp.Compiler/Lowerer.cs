@@ -19,13 +19,16 @@ namespace KeenSharp.Compiler;
 ///   <item>An owned local's remaining scope is wrapped in <c>try { ... } finally { x?.Dispose(); }</c>; by-value owned
 ///   parameters get <c>[Owns]</c> and are dropped the same way at the end of the method.</item>
 ///   <item>Assigning to an owned field becomes <c>global::KeenSharp.Drop.Replace(ref f, value)</c>.</item>
-///   <item>A <c>.keen</c> class gets <c>[Owned]</c>, <c>IDisposable</c>, <c>[Owns]</c> on its owned fields and a <c>Dispose</c>
-///   that drops them in reverse declaration order.</item>
+///   <item>A <c>.keen</c> class, or a <c>.keen</c> struct holding an owned field, gets <c>[Owned]</c>, <c>IDisposable</c>,
+///   <c>[Owns]</c> on its owned fields and a <c>Dispose</c> that drops them in reverse declaration order, then its
+///   allocators.</item>
+///   <item>Phase 2 (Lowerer.Phase2.cs): owned arrays (rule 6), allocators (rule 7), <c>new T[n]</c> (rule 8) and
+///   consuming methods (rule 10).</item>
 /// </list>
 /// Every token copied from the source carries its <c>.keen</c> line and column (<see cref="LineAnnotationKind"/>), so
 /// <see cref="LineDirectiveWriter"/> can emit <c>#line</c> directives.
 /// </summary>
-internal sealed class Lowerer : CSharpSyntaxRewriter
+internal sealed partial class Lowerer : CSharpSyntaxRewriter
 {
     /// <summary>Annotation on tokens: "line,column" in the <c>.keen</c> file (1-based line, 0-based column).</summary>
     public const string LineAnnotationKind = "keen.line";
@@ -157,7 +160,13 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         var marker = MarkerName(node);
         if (marker is null)
         {
+            CheckConsumingCall(node);
             return base.VisitInvocationExpression(node);
+        }
+
+        if (marker == "NewIn")
+        {
+            return LowerNewIn(node);
         }
 
         var keyword = marker == "Take" ? "take" : "move";
@@ -170,16 +179,26 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             case IFieldSymbol:
                 lowered = OwnCall("Take", visitedOperand);
                 break;
+            case var _ when operand is ElementAccessExpressionSyntax element && _model.GetTypeInfo(element.Expression).Type is IArrayTypeSymbol:
+                // An array element: 'take lines[i]' leaves the element empty.
+                lowered = OwnCall("Take", visitedOperand);
+                break;
+            case IMethodSymbol { ReturnsByRef: true } or IPropertySymbol { ReturnsByRef: true }:
+                // A ref-returning call or property: 'take LineAt(i)' empties the location it returns.
+                lowered = OwnCall("Take", visitedOperand);
+                break;
+            case IMethodSymbol when operand is InvocationExpressionSyntax:
+                Report(KeenDiagnostics.KEEN001_Syntax, node,
+                    $"'{keyword}' needs a variable or a field, not a call. The result of a call is a temporary and moves without '{keyword}'.");
+                lowered = visitedOperand;
+                break;
             case ILocalSymbol or IParameterSymbol when keyword == "take":
                 Report(KeenDiagnostics.KEEN002_TakeNotField, node,
                     $"'take' moves a value out of a field, but '{operand}' is a {(target is ILocalSymbol ? "local" : "parameter")}. Write 'move {operand}'.");
                 lowered = visitedOperand;
                 break;
-            case ILocalSymbol local:
-                lowered = _facts.IsOwned(local.Type) ? OwnCall("Move", visitedOperand) : visitedOperand;
-                break;
-            case IParameterSymbol parameter:
-                lowered = _facts.IsOwned(parameter.Type) ? OwnCall("Move", visitedOperand) : visitedOperand;
+            case ILocalSymbol or IParameterSymbol:
+                lowered = IsOwnedVariable(target) ? OwnCall("Move", visitedOperand) : visitedOperand;
                 break;
             case null when keyword == "take":
                 Report(KeenDiagnostics.KEEN002_TakeNotField, node, $"'take' needs a field; '{operand}' is not one.");
@@ -195,6 +214,14 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         return MapLike(lowered, node).WithTriviaFrom(node);
     }
 
+    /// <summary>Whether <paramref name="symbol"/> (a local or parameter) holds an owned value.</summary>
+    private bool IsOwnedVariable(ISymbol? symbol) => symbol switch
+    {
+        ILocalSymbol local => _managed.Contains(local) || _facts.IsOwned(local.Type),
+        IParameterSymbol parameter => _managed.Contains(parameter) || _facts.IsOwned(parameter.Type) || _facts.IsOwnedArray(parameter),
+        _ => false,
+    };
+
     private static string Describe(ISymbol? symbol) => symbol switch
     {
         null => "not a variable",
@@ -205,15 +232,8 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         _ => "a " + symbol.Kind.ToString().ToLowerInvariant(),
     };
 
-    /// <summary>"Move" or "Take" for a desugared marker call, null for any other invocation.</summary>
-    private static string? MarkerName(InvocationExpressionSyntax node)
-        => node.Expression is MemberAccessExpressionSyntax
-        {
-            Expression: AliasQualifiedNameSyntax { Alias.Identifier.ValueText: "global", Name.Identifier.ValueText: Desugarer.MarkerTypeName },
-            Name.Identifier.ValueText: var name and ("Move" or "Take"),
-        } && node.ArgumentList.Arguments.Count == 1
-            ? name
-            : null;
+    /// <summary>"Move", "Take" or "NewIn" for a desugared marker call, null for any other invocation.</summary>
+    private static string? MarkerName(InvocationExpressionSyntax node) => OwnershipFacts.MarkerName(node);
 
     private ExpressionSyntax OwnCall(string method, ExpressionSyntax location)
     {
@@ -266,8 +286,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
                 $"'{variable.Name}' is owned, and '{parameter.Name}' takes ownership. Write 'move {variable.Name}' to hand it over.");
         }
         else if (expression is InvocationExpressionSyntax inner && MarkerName(inner) == "Move"
-            && _model.GetSymbolInfo(inner.ArgumentList.Arguments[0].Expression).Symbol is ILocalSymbol or IParameterSymbol
-            && _facts.IsOwned(_model.GetTypeInfo(inner.ArgumentList.Arguments[0].Expression).Type)
+            && IsOwnedVariable(_model.GetSymbolInfo(inner.ArgumentList.Arguments[0].Expression).Symbol)
             && _facts.OnlyBorrows(parameter))
         {
             Report(KeenDiagnostics.KEEN007_MoveIntoBorrow, expression,
@@ -282,6 +301,11 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node)
     {
         var visited = (ReturnStatementSyntax)base.VisitReturnStatement(node)!;
+        if (_consuming is { Keeps: true } && node.Expression is ThisExpressionSyntax)
+        {
+            return KeepThis(node, visited);
+        }
+
         return node.Expression is null || visited.Expression is null
             ? visited
             : visited.WithExpression(LowerReturnValue(node.Expression, visited.Expression));
@@ -359,6 +383,11 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     /// </summary>
     private List<StatementSyntax> LowerStatements(IReadOnlyList<StatementSyntax> statements, int start, DropSite site)
     {
+        if (start == 0)
+        {
+            CheckBlockAllocators(statements);
+        }
+
         var output = new List<StatementSyntax>();
         for (var i = start; i < statements.Count; i++)
         {
@@ -379,14 +408,27 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     private Dictionary<int, ILocalSymbol> RegisterOwnedLocals(LocalDeclarationStatementSyntax declaration)
     {
         var owned = new Dictionary<int, ILocalSymbol>();
-        if (!declaration.UsingKeyword.IsKind(SyntaxKind.None) || declaration.IsConst || declaration.Declaration.Type is RefTypeSyntax)
+        if (declaration.IsConst || declaration.Declaration.Type is RefTypeSyntax)
         {
+            return owned;
+        }
+
+        var allocator = IsAllocatorDeclaration(declaration);
+        if (!declaration.UsingKeyword.IsKind(SyntaxKind.None) && !allocator)
+        {
+            // A C# using declaration: C# disposes it. On a value Keen# would drop anyway, the 'using' is redundant.
+            if (declaration.Declaration.Variables.Any(IsOwnedLocal))
+            {
+                _diagnostics.Add(Diagnostic.Create(KeenDiagnostics.KEEN008_RedundantUsing, _source.ToOriginalLocation(declaration.UsingKeyword.Span),
+                    $"'using' is redundant: Keen# drops '{declaration.Declaration.Variables[0].Identifier.ValueText}' at the end of its scope anyway."));
+            }
+
             return owned;
         }
 
         for (var i = 0; i < declaration.Declaration.Variables.Count; i++)
         {
-            if (_model.GetDeclaredSymbol(declaration.Declaration.Variables[i]) is ILocalSymbol local && _facts.IsOwned(local.Type))
+            if (_model.GetDeclaredSymbol(declaration.Declaration.Variables[i]) is ILocalSymbol local && (allocator || IsOwnedLocal(declaration.Declaration.Variables[i])))
             {
                 owned[i] = local;
                 _managed.Add(local);
@@ -396,12 +438,29 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         return owned;
     }
 
+    /// <summary>
+    /// Whether the local <paramref name="declarator"/> declares is owned: an owned type, an owned array, or a disposable
+    /// value the code creates (<c>var s = new FileStream(...)</c>, <c>var o = MemoryPool&lt;byte&gt;.Shared.Rent()</c>).
+    /// </summary>
+    private bool IsOwnedLocal(VariableDeclaratorSyntax declarator)
+    {
+        if (_model.GetDeclaredSymbol(declarator) is not ILocalSymbol local)
+        {
+            return false;
+        }
+
+        return _facts.IsOwned(local.Type)
+            || _facts.IsOwnedArrayLocal(declarator, _model)
+            || (_facts.IsDisposableValueType(local.Type) && declarator.Initializer is { } initializer && OwnershipFacts.IsCreation(initializer.Value));
+    }
+
     private List<StatementSyntax> LowerOwnedDeclaration(
         LocalDeclarationStatementSyntax declaration, Dictionary<int, ILocalSymbol> owned, List<StatementSyntax> rest, DropSite site)
     {
         var variables = declaration.Declaration.Variables;
         var type = (TypeSyntax)Visit(declaration.Declaration.Type)!;
         var statementIndent = IndentOf(declaration.GetFirstToken());
+        var stripUsing = !declaration.UsingKeyword.IsKind(SyntaxKind.None);   // an allocator: the compiler drops it
 
         // One statement per declarator, so each owned local is dropped even when a later initializer throws.
         var pieces = new List<LocalDeclarationStatementSyntax>();
@@ -420,17 +479,26 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             var semicolon = last
                 ? VisitToken(declaration.SemicolonToken)
                 : MapLike(ParseStatement(";" + _newLine), variables[i]).GetFirstToken();
+            var pieceType = owned.TryGetValue(i, out var pieceLocal) && declaration.Declaration.Type is ArrayTypeSyntax && _facts.IsOwnedArrayLocal(variables[i], _model)
+                ? LowerDeclaredType(pieceLocal.Type, type)
+                : type;
             LocalDeclarationStatementSyntax piece;
             if (i == 0)
             {
                 piece = ((LocalDeclarationStatementSyntax)VisitLocalDeclarationStatementHeader(declaration))
-                    .WithDeclaration(VariableDeclaration(type, SingletonSeparatedList(variable)))
+                    .WithDeclaration(VariableDeclaration(pieceType, SingletonSeparatedList(variable)))
                     .WithSemicolonToken(semicolon);
+                if (stripUsing)
+                {
+                    var usingTrivia = piece.UsingKeyword.LeadingTrivia;
+                    piece = piece.WithUsingKeyword(default).WithAwaitKeyword(default);
+                    piece = piece.ReplaceToken(piece.GetFirstToken(), piece.GetFirstToken().WithLeadingTrivia(usingTrivia));
+                }
             }
             else
             {
                 piece = LocalDeclarationStatement(VariableDeclaration(
-                        type.WithLeadingTrivia(Whitespace(statementIndent)),
+                        pieceType.WithLeadingTrivia(Whitespace(statementIndent)),
                         SingletonSeparatedList(variable.WithLeadingTrivia(Space))))
                     .WithSemicolonToken(semicolon);
                 piece = MapLike(piece, variables[i]);
@@ -463,10 +531,13 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     /// (it reports PAT002/PAT003 there), so the drops sit between pragmas; uses after a move elsewhere are still reported.
     /// </summary>
     private TryStatementSyntax TryFinally(IReadOnlyList<StatementSyntax> body, IReadOnlyList<ISymbol> dropOrder, DropSite site)
+        => TryFinally(body, [.. dropOrder.Select(DropText)], site);
+
+    private TryStatementSyntax TryFinally(IReadOnlyList<StatementSyntax> body, IReadOnlyList<string> dropTexts, DropSite site)
     {
         var nl = _newLine;
         var indent = site.Indent;
-        var drops = string.Concat(dropOrder.Select(s => indent + "    " + DropText(s) + nl));
+        var drops = string.Concat(dropTexts.Select(d => indent + "    " + d + nl));
         var text =
             indent + "try" + nl +
             indent + "{" + nl +
@@ -511,16 +582,27 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
 
     public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
     {
+        var symbol = _model.GetDeclaredSymbol(node);
         var owned = RegisterOwnedParameters(node.ParameterList);
+        var outer = _consuming;
+        _consuming = OwnershipFacts.IsConsuming(symbol) ? new ConsumingContext(ReturnsThis(node.Body, node.ExpressionBody)) : null;
         var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node)!;
-        if (owned.Count == 0)
+        var consuming = _consuming;
+        _consuming = outer;
+
+        if (symbol is not null && _facts.IsOwnedArray(symbol))
         {
-            return visited;
+            visited = visited.WithReturnType(LowerDeclaredType(symbol.ReturnType, visited.ReturnType));
         }
 
-        visited = visited.WithParameterList(AddOwns(visited.ParameterList, owned));
-        var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, owned, _model.GetDeclaredSymbol(node));
-        return body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
+        if (owned.Count > 0)
+        {
+            visited = visited.WithParameterList(AddOwns(visited.ParameterList, owned));
+            var body = WrapBody(node.Body, node.ExpressionBody, node.SemicolonToken, visited.Body, visited.ExpressionBody, owned, symbol);
+            visited = body is null ? visited : visited.WithBody(body).WithExpressionBody(null).WithSemicolonToken(default);
+        }
+
+        return consuming is null ? visited : LowerConsumingMethod(node, visited, symbol!, consuming);
     }
 
     public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
@@ -540,7 +622,15 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)
     {
         var owned = RegisterOwnedParameters(node.ParameterList);
+        var outer = _consuming;
+        _consuming = null;
         var visited = (LocalFunctionStatementSyntax)base.VisitLocalFunctionStatement(node)!;
+        _consuming = outer;
+        if (_model.GetDeclaredSymbol(node) is IMethodSymbol function && _facts.IsOwnedArray(function))
+        {
+            visited = visited.WithReturnType(LowerDeclaredType(function.ReturnType, visited.ReturnType));
+        }
+
         if (owned.Count == 0)
         {
             return visited;
@@ -621,12 +711,25 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     private BlockSyntax? WrapBody(
         BlockSyntax? originalBody, ArrowExpressionClauseSyntax? originalArrow, SyntaxToken originalSemicolon,
         BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, List<(int Index, IParameterSymbol Symbol)> owned, IMethodSymbol? method)
+        => WrapBody(originalBody, originalArrow, originalSemicolon, body, arrow, [.. owned.Select(o => (ISymbol)o.Symbol).Reverse().Select(DropText)], method, []);
+
+    /// <summary>
+    /// The method's body wrapped in <c>try { ... } finally { drops }</c>, an expression body becoming a block, with
+    /// <paramref name="prefix"/> before the try; null when there is no body (abstract, partial, extern). The original
+    /// body (or arrow) gives the drop site: its closing brace.
+    /// </summary>
+    private BlockSyntax? WrapBody(
+        BlockSyntax? originalBody, ArrowExpressionClauseSyntax? originalArrow, SyntaxToken originalSemicolon,
+        BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, IReadOnlyList<string> drops, IMethodSymbol? method, IReadOnlyList<StatementSyntax> prefix)
     {
-        var drops = owned.Select(o => (ISymbol)o.Symbol).Reverse().ToList();
-        if (originalBody is not null && body is not null)
+        if (body is not null && (originalBody is not null || originalArrow is not null))
         {
-            var bodySite = SiteOf(originalBody.CloseBraceToken, "    ");
-            return body.WithStatements(SingletonList<StatementSyntax>(TryFinally([.. body.Statements], drops, bodySite)));
+            var bodySite = originalBody is not null
+                ? SiteOf(originalBody.CloseBraceToken, "    ")
+                : SiteOf(originalArrow!.ArrowToken, "    ");   // an expression body that an earlier wrap made a block
+            var statements = body.Statements.ToList();
+
+            return body.WithStatements(List<StatementSyntax>([.. prefix.Select(p => p.WithLeadingTrivia(Whitespace(bodySite.Indent)).WithTrailingTrivia(EndOfLine(_newLine))), TryFinally(statements, drops, bodySite)]));
         }
 
         if (originalArrow is null || arrow is null)
@@ -646,7 +749,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             MapTo(Token(SyntaxKind.OpenBraceToken), line, column)
                 .WithLeadingTrivia(EndOfLine(_newLine), Whitespace(indent))
                 .WithTrailingTrivia(EndOfLine(_newLine)),
-            SingletonList<StatementSyntax>(TryFinally([statement], drops, site)),
+            List<StatementSyntax>([.. prefix.Select(p => p.WithLeadingTrivia(Whitespace(indent + "    ")).WithTrailingTrivia(EndOfLine(_newLine))), TryFinally([statement], drops, site)]),
             MapTo(Token(SyntaxKind.CloseBraceToken), line, column)
                 .WithLeadingTrivia(Whitespace(indent))
                 .WithTrailingTrivia(originalSemicolon.TrailingTrivia));
@@ -669,9 +772,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     {
         if (!node.IsKind(SyntaxKind.SimpleAssignmentExpression)
             || !IsStatementPosition(node)
-            || _model.GetSymbolInfo(node.Left).Symbol is not IFieldSymbol field
-            || !_facts.IsOwned(field.Type)
-            || (field.IsReadOnly && !StripsReadOnly(field)))
+            || OwnedLocationName(node.Left) is not { } locationName)
         {
             return base.VisitAssignmentExpression(node);
         }
@@ -679,7 +780,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         if (ManagedVariable(node.Right) is { } variable)
         {
             Report(KeenDiagnostics.KEEN006_MissingMove, node.Right,
-                $"'{variable.Name}' is owned. Write 'move {variable.Name}' to store it in '{field.Name}'.");
+                $"'{variable.Name}' is owned. Write 'move {variable.Name}' to store it in '{locationName}'.");
         }
 
         var left = ((ExpressionSyntax)Visit(node.Left)!).WithoutTrivia();
@@ -705,9 +806,33 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             _ => false,
         };
 
-    /// <summary>Owned instance fields of a <c>.keen</c> class lose <c>readonly</c>: dropping or taking them writes them.</summary>
+    /// <summary>
+    /// The name of the owned location <paramref name="left"/> assigns to, or null when it isn't one: an owned field, an
+    /// element of an owned array of owned values, or the location a ref-returning call of an owned type returns.
+    /// </summary>
+    private string? OwnedLocationName(ExpressionSyntax left)
+    {
+        var symbol = _model.GetSymbolInfo(left).Symbol;
+        switch (left)
+        {
+            case ElementAccessExpressionSyntax element
+                when _model.GetTypeInfo(element.Expression).Type is IArrayTypeSymbol { Rank: 1 } array
+                    && _facts.IsOwnedOrArray(array.ElementType)
+                    && _facts.IsOwnedArrayLocation(element.Expression, _model):
+                return element.ToString();
+            case InvocationExpressionSyntax when symbol is IMethodSymbol { ReturnsByRef: true } method
+                && (_facts.IsOwned(method.ReturnType) || _facts.IsOwnedArray(method.OriginalDefinition)):
+                return left.ToString();
+        }
+
+        return symbol is IFieldSymbol field && _facts.IsOwnedField(field.OriginalDefinition) && (!field.IsReadOnly || StripsReadOnly(field.OriginalDefinition))
+            ? field.Name
+            : null;
+    }
+
+    /// <summary>Owned instance fields of an owned <c>.keen</c> type lose <c>readonly</c>: dropping or taking them writes them.</summary>
     private bool StripsReadOnly(IFieldSymbol field)
-        => !field.IsStatic && !field.IsConst && _facts.IsOwned(field.Type) && _facts.IsKeenClass(field.ContainingType);
+        => !field.IsStatic && !field.IsConst && _facts.IsOwnedField(field) && _facts.IsKeenOwnedType(field.ContainingType);
 
     // ---------------------------------------------------------------------------------------------------------------
     // Rule 5: owned classes
@@ -717,8 +842,22 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     {
         var visited = (FieldDeclarationSyntax)base.VisitFieldDeclaration(node)!;
         if (node.Declaration.Variables.Count == 0
-            || _model.GetDeclaredSymbol(node.Declaration.Variables[0]) is not IFieldSymbol field
-            || !StripsReadOnly(field))
+            || _model.GetDeclaredSymbol(node.Declaration.Variables[0]) is not IFieldSymbol field)
+        {
+            return visited;
+        }
+
+        if (_facts.IsOwnedArray(field))
+        {
+            visited = visited.WithDeclaration(visited.Declaration.WithType(LowerDeclaredType(field.Type, visited.Declaration.Type)));
+        }
+
+        if (OwnershipFacts.IsAllocatorField(field))
+        {
+            visited = RemoveAllocatorAttribute(visited);
+        }
+
+        if (!StripsReadOnly(field))
         {
             return visited;
         }
@@ -742,14 +881,21 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     }
 
     public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
+        => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitClassDeclaration(node)!);
+
+    public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
+        => LowerOwnedType(node, (TypeDeclarationSyntax)base.VisitStructDeclaration(node)!);
+
+    /// <summary>Rule 5 for an owned <c>.keen</c> class or struct: <c>[Owned]</c>, <c>IDisposable</c> and the compiler-written <c>Dispose</c>.</summary>
+    private TypeDeclarationSyntax LowerOwnedType(TypeDeclarationSyntax node, TypeDeclarationSyntax visited)
     {
         var symbol = _model.GetDeclaredSymbol(node);
-        var visited = (ClassDeclarationSyntax)base.VisitClassDeclaration(node)!;
-        if (symbol is null || !_facts.IsKeenClass(symbol) || symbol.DeclaringSyntaxReferences[0].GetSyntax() != node)
+        if (symbol is null || !_facts.IsKeenOwnedType(symbol) || symbol.DeclaringSyntaxReferences[0].GetSyntax() != node)
         {
             return visited;
         }
 
+        CheckTypeAllocators(symbol);
         visited = AddOrExtendDispose(node, visited, symbol);
         if (!symbol.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_IDisposable))
         {
@@ -764,7 +910,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
         return visited;
     }
 
-    private ClassDeclarationSyntax AddDisposableBase(ClassDeclarationSyntax original, ClassDeclarationSyntax visited)
+    private TypeDeclarationSyntax AddDisposableBase(TypeDeclarationSyntax original, TypeDeclarationSyntax visited)
     {
         var (line, column) = Position(original.Identifier.SpanStart);
         var disposable = MapTo(SimpleBaseType(ParseTypeName("global::System.IDisposable")), line, column);
@@ -777,7 +923,7 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             return visited.WithBaseList(baseList.WithTypes(types));
         }
 
-        var header = visited.TypeParameterList?.GreaterThanToken ?? visited.Identifier;
+        var header = visited.ParameterList?.CloseParenToken ?? visited.TypeParameterList?.GreaterThanToken ?? visited.Identifier;
         var trailing = header.TrailingTrivia;
         var updated = visited.ReplaceToken(header, header.WithTrailingTrivia(Space));
         var colon = MapTo(Token(SyntaxKind.ColonToken).WithTrailingTrivia(Space), line, column);
@@ -789,11 +935,15 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
     /// <c>Dispose</c> when it is an owned <c>.keen</c> class too. A hand-written <c>Dispose()</c> runs first, like
     /// Rust's <c>Drop</c>: its body is wrapped in <c>try { ... } finally { drop fields }</c>.
     /// </summary>
-    private ClassDeclarationSyntax AddOrExtendDispose(ClassDeclarationSyntax original, ClassDeclarationSyntax visited, INamedTypeSymbol symbol)
+    private TypeDeclarationSyntax AddOrExtendDispose(TypeDeclarationSyntax original, TypeDeclarationSyntax visited, INamedTypeSymbol symbol)
     {
-        var fields = symbol.GetMembers().OfType<IFieldSymbol>()
-            .Where(f => !f.IsStatic && !f.IsConst && !f.IsImplicitlyDeclared && _facts.IsOwned(f.Type) && _facts.IsDeclaredInKeen(f))
-            .Reverse()
+        // Owned fields in reverse declaration order, then allocators in reverse declaration order: an allocator goes
+        // after everything allocated from it.
+        var owned = symbol.GetMembers().OfType<IFieldSymbol>()
+            .Where(f => !f.IsStatic && !f.IsConst && !f.IsImplicitlyDeclared && _facts.IsOwnedField(f))
+            .ToList();
+        var fields = owned.Where(f => !OwnershipFacts.IsAllocatorField(f)).Reverse()
+            .Concat(owned.Where(OwnershipFacts.IsAllocatorField).Reverse())
             .ToList();
         var ownedBase = symbol.BaseType is { } baseType && _facts.IsKeenClass(baseType);
         var (line, column) = Position(original.Identifier.SpanStart);
@@ -845,9 +995,12 @@ internal sealed class Lowerer : CSharpSyntaxRewriter
             return visited.WithMembers(visited.Members.Replace(method, updated));
         }
 
-        var modifier = ownedBase ? "override " : symbol.IsSealed ? string.Empty : "virtual ";
+        var modifier = ownedBase ? "override " : symbol.IsSealed || symbol.TypeKind == TypeKind.Struct ? string.Empty : "virtual ";
+        var summary = fields.Any(OwnershipFacts.IsAllocatorField)
+            ? "Drops the owned fields, then the allocators, each in reverse declaration order (written by the Keen# compiler)."
+            : "Drops the owned fields, in reverse declaration order (written by the Keen# compiler).";
         var text =
-            memberIndent + "/// <summary>Drops the owned fields, in reverse declaration order (written by the Keen# compiler).</summary>" + nl +
+            memberIndent + "/// <summary>" + summary + "</summary>" + nl +
             memberIndent + "public " + modifier + "void Dispose()" + nl +
             memberIndent + "{" + nl +
             string.Concat(drops.Select(d => memberIndent + "    " + d + nl)) +

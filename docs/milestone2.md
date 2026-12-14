@@ -124,7 +124,7 @@ core library or struct closures and wait for milestone 3.
    - the compiler skeleton, CLI and build integration, with `#line` mapping;
    - `move`/`take`, owned classes, local drops, overwrite drops (rules 1–5), and `gc { }` with verifier support (rule 9);
    - samples: patterns #1, #2, #5, and a reduced Router/Frame without `using new`.
-2. **Phase 2, structs, arrays and allocators:**
+2. **Phase 2, structs, arrays and allocators** (done, Dec 2026; see [Phase 2 as built](#phase-2-as-built)):
    - owned structs, owned arrays, allocator declarations and `new` resolution (rules 5–8), and consuming methods (rule 10);
    - the milestone 2 rows of [Special-cased .NET types](#special-cased-net-types): `IDisposable` values as owned
      values with KEEN008, and `OwnedArray<T>` as an `IMemoryOwner<T>`;
@@ -273,3 +273,173 @@ helper and the pragmas could go.
   checked.
 - `move`/`take` are keywords only before an identifier or `this`, and `gc` only before `{`: a type named `move` used in
   a declaration (`move x;`) would be misread.
+
+## Phase 2 as built
+
+Phase 2 is in `src/KeenSharp.Compiler` (the desugarer, `OwnershipFacts`, and `Lowerer.Phase2.cs` next to the phase 1
+rules), `src/KeenSharp.Core` (`OwnedArray<T>`, `OwnerArray<T>`, `Pool<T>.New(int)`), `samples/Keen.Samples`
+(`Builder.keen`, `Router.keen`), `spike/CellBuffer.Keen`, and the tests in `tests/KeenSharp.Compiler.Tests`
+(`Phase2LoweringTests` and additions to the desugar, shape and diagnostic tests), `tests/KeenSharp.Core.Tests`
+(`OwnedArrayTests`) and `tests/CellBuffer.Tests`.
+
+### The terminal port
+
+`spike/CellBuffer.Keen/KeenTerminal.keen` is `CellBuffer.Pooled`'s `PooledTerminal` line for line, with no hand-written
+`Dispose` call. What the C# version did by hand and the Keen# version leaves to the compiler:
+
+| `PooledTerminal.cs` (hand-written) | `KeenTerminal.keen` |
+| --- | --- |
+| `[Owns] Pool<BufferCell> _pool;` declared first, with a comment about drop order | `using Pool<BufferCell> pool;`: an allocator, dropped after everything else the terminal owns |
+| `Line[]` rented from `ArrayPool<Line>.Shared`, cleared, returned on every resize and in `Dispose` | `Line[] _lines;` and `_lines = new Line[n];`: an owned array of owned lines (`OwnerArray<Line>`) |
+| `line.Cells = Own.Escape(_pool.New());` | `line.Cells = new BufferCell[pool.SlotLength];`: the pool serves `BufferCell[]` |
+| `LineAt(i).Cells.Dispose();` before overwriting, popping or trimming a line | `LineAt(i) = default;`: assigning to an owned location drops what it held |
+| `LineAt(line) = LineAt(line + 1);` (a copy Patina can't see) | `LineAt(line) = take LineAt(line + 1);` |
+| A `Dispose` that walks the ring, returns the ring, then disposes the pool | The compiler-written drop; the hand-written `Dispose` only decrements the live count |
+| `Rebuild`: return each old lease, return the old ring, dispose the old pool, in that order | `_lines = move lines; pool = move newPool;`: each assignment drops the old value, in statement order |
+
+It verifies at `PooledGC` (96 methods, 0 violations, no `[AllowGC]` site; the hand-written `Pooled` has 90 methods)
+under strict Patina with no pragma beyond the drop pragmas phase 1 already emits. `tests/CellBuffer.Tests` runs it as
+a fifth implementation (`Buffers.Keen`): the 18 behavior tests, the differential fuzzer against the baseline (40
+seeds × 500 operations, with the one-lease-per-line check after every step), and `KeenAllocationTests`, the
+`PooledAllocationTests` scenarios (zero GC allocations after warm-up for printing, scrolling at capacity, region
+scrolls, erases and resizes; every lease back after a drop). 65 tests, all passing.
+
+**Benchmarks** (`benchmarks/CellBuffer.Benchmarks`, which now has a `Keen_*` method next to every `Pooled_*` one).
+BenchmarkDotNet 0.15.8, .NET 10.0.16 (JIT), i7-1360P laptop, Windows 11, Release. First a `--job short` run (3
+iterations, 3 warmups, 1 launch) of the baseline, `Pooled` and `Keen` together; then, because the short job's error
+bars on the scroll rows were as large as the differences, the three scroll rows again with BenchmarkDotNet's default
+job (`Pooled` and `Keen` only). This laptop varies 20–30% between runs; compare within a row.
+
+| Scenario | Baseline | Pooled (hand-written) | Keen (compiled) | Keen allocated |
+| --- | --- | --- | --- | --- |
+| Print a full screen (short job) | 37.9 µs | 35.4 µs | 33.8 µs | 0 |
+| Erase the screen (short job) | 27.5 µs | 22.4 µs | 24.0 µs | 0 |
+| Resize 240×67 → 200×50 → back, full scrollback (short job) | 1,557 µs, 8.9 MB | 102.6 µs, 24 B | 113.4 µs, 12 B | 12 B |
+| Scroll at capacity (default job) | | 295.3 ns | 252.0 ns | 0 |
+| Region scroll, rows 1–65 (default job) | 1,036 ns (short), 4,896 B | 1,009 ns | 1,163 ns (+15%) | 0 |
+| Scroll down (default job) | 1,409 ns (short), 4,896 B | 1,111 ns | 1,212 ns (+9%) | 0 |
+| Scroll while scrollback fills (monitoring job, 20 single shots) | 2.2 µs, 4.75 KB/line | 1.8 µs, 5.02 KB/line | 2.2 µs, 5.02 KB/line | 5.02 KB/line (arrays rented the first time, as `Pooled`) |
+
+Allocations are the same as the hand-written version in every row: nothing in steady state, and the same first-time
+array rents while scrollback fills (the resize row's 12–24 B is BenchmarkDotNet's measurement floor). Print, erase,
+resize and scroll-at-capacity are within noise of `Pooled`. The region scroll and scroll down are 9–15% slower: they
+shift ~65 lines by one, and where `Pooled` copies each line entry, the compiled code moves it (`Own.Take`, which also
+clears the source slot) and stores it through `Drop.Replace`, which checks the slot it overwrites (empty) for a value to
+drop. That is the price of not trusting a copy; eliding the drop of a slot known to be empty (just taken) would
+recover most of it, and is a compiler optimization left for later.
+
+### How the rules came out
+
+| Rule | `.keen` | Lowered |
+| --- | --- | --- |
+| 5 | `struct Line { public byte[] Cells; public bool Wrapped; }` | `[global::Patina.Owned] struct Line : global::System.IDisposable { [global::Patina.Owns] public global::KeenSharp.OwnedArray<byte> Cells; ... public void Dispose() { global::Patina.Own.Take(ref this.Cells).Dispose(); } }` |
+| 6 | `private Res[] _items;` | `[global::Patina.Owns] private global::KeenSharp.OwnerArray<Res> _items;` |
+| 6 | `byte[] Copy(in byte[] source)` | `global::KeenSharp.OwnedArray<byte> Copy(in global::KeenSharp.OwnedArray<byte> source)` |
+| 7 | `using new Pool<int>(4, 8);` (class body) | `[global::Patina.Owns] Pool<int> __keenAlloc0 = new Pool<int>(4, 8);`, dropped after the owned fields |
+| 7 | `using Pool<byte> bytes = new(4, 64);` (class body) | `[global::Patina.Owns] Pool<byte> bytes = new(4, 64);` |
+| 7 | `using new Pool<int>(2, 4);` (block) | `var __keenAlloc0 = new Pool<int>(2, 4); try { ... } finally { __keenAlloc0.Dispose(); }` |
+| 8 | `var a = new int[n];` (a `Pool<int>` in scope) | `var a = new global::KeenSharp.OwnedArray<int>(__keenAlloc0.New(n));` |
+| 8 | `_lines = new Line[n];` (nothing serves `Line[]`) | `global::KeenSharp.Drop.Replace(ref _lines, global::KeenSharp.OwnerArray<Line>.Rent(n));` |
+| 8 | `var b = new(other) long[4];` | `var b = new global::KeenSharp.OwnedArray<long>(other.New(4));` |
+| 4 | `items[i] = new Res("b");`, `LineAt(i) = default;` | `global::KeenSharp.Drop.Replace(ref items[i], new Res("b"));`, `global::KeenSharp.Drop.Replace(ref LineAt(i), default);` |
+| 1 | `lines[i] = take LineAt(j);` | `global::KeenSharp.Drop.Replace(ref lines[i], global::Patina.Own.Take(ref LineAt(j)));` |
+| 10 | `public Request Build(move this) => new Request(take _body);` | `public Request Build() { try { return new Request(global::Patina.Own.Take(ref _body)); } finally { this.Dispose(); } }` |
+| 10 | `public B Url(move this, string u) { _url = u; return this; }` | `var __keenKeep = false; try { ...; { __keenKeep = true; return this; } } finally { if (!__keenKeep) this.Dispose(); }` |
+
+`KeenSharp.Core` gained `OwnedArray<T>` (an `[Owned]` struct over an array from `ArrayPool<T>.Shared` or a `Pool<T>`
+lease's buffer, with the lease's double-return guard; `Length`, a bounds-checked `ref` indexer, `Span`, `Memory`,
+`AsSpan()`, `AsSpan(start)`, `AsSpan(start, length)`, `Slice` for ranges, a `Span<T>.Enumerator` for `foreach`;
+`IMemoryOwner<T>`), `OwnerArray<T>` (the same over owned elements; `Dispose` drops each element with
+`Drop.Replace(ref items[i], default!)`, a constrained call with no box), and `Pool<T>.New(int length)` /
+`TryNew(int, out Lease<T>)`. The verifier lists `OwnedArray<T>` and `OwnerArray<T>` as recognized managed pools, so
+`NoGC` rejects them (KS006) and `PooledGC` accepts them.
+
+### Where phase 2 differs from the spec above, and why
+
+- **Which `T[]` is owned.** A rank-1 `T[]` written in a `.keen` field, parameter, return type or property is an owned
+  array. A local is one when it is declared `T[] a;`, or initialized (`var` or `T[]`) with `new T[n]`, `new(x) T[n]`, a
+  call returning an owned array, or a `move`/`take` of one. Not owned, so still plain arrays: `params` parameters, a
+  static `Main`'s arguments, static fields, and locals or fields initialized with a GC array (`{ 1, 2 }`, `[1, 2]`,
+  `s.Split(',')`). Otherwise `string[] parts = s.Split(',')` and lookup tables would stop compiling.
+- **`new T[n]` is lowered where an owned array is expected, not everywhere.** The spec routes every `new T[n]`. As
+  built, it becomes an owned array when it initializes or is assigned to an owned array, is passed to an owned-array
+  parameter, or is returned from a method returning one. Elsewhere (an argument to a C# method taking `byte[]`) it stays
+  a GC array, so C# APIs keep working, and the verifier reports the allocation (KS001) outside `gc { }`.
+- **Owned arrays read like arrays, with a span-shaped surface.** `Length`, `a[i]` (by `ref`), ranges, `foreach` and
+  `AsSpan(...)` work the same before and after lowering. Array-only APIs (`Array.Clear(a)`, `a.CopyTo(...)`, passing `a`
+  where a `T[]` or `Span<T>` is expected) don't; write `a.AsSpan()`. The binding compilation still sees `T[]`, so
+  `AsSpan` is the spelling that binds in both.
+- **`OwnerArray<T>` is not an `IMemoryOwner<T>`.** A `Memory<T>` over owned values would let them be copied. Only
+  `OwnedArray<T>` is.
+- **Allocator fields are not `readonly`**, like owned fields in phase 1: the compiler-written `Dispose` takes them.
+  A named one can be assigned, which drops the old allocator (rule 4); the terminal's resize replaces its pool that
+  way. `using Pool<T> name;` with no initializer is allowed in a type body, so a constructor can size the pool from
+  its arguments.
+- **What an allocator serves.** `KeenSharp.Pool<T>` serves `T[]`. Any other `using new X(...)` is still an owned
+  field or local, dropped after the owned values, but serves nothing until phase 3 (`Arena` serving `new C(...)`). In
+  a block, a named `using` of a type that serves nothing is a C# `using` declaration, as before.
+- **The level for KEEN003 comes from the code.** The compiler reads `[assembly: NoGC]` from the binding compilation,
+  so the CLI needs no level option.
+- **KEEN005** is reported at the later declaration when two allocators in one class body, or declared directly in one
+  block, serve the same type and either is unnamed. Two named class allocators make a plain `new T[n]` ambiguous: KEEN005
+  at the `new`. Two named allocators in nested blocks don't conflict (the inner one shadows).
+- **`move`/`take` reach into arrays and ref returns.** `take a[i]` (an array element) and `take LineAt(i)` (a call
+  returning by `ref`) lower to `Own.Take(ref ...)`; `move` of a call that doesn't return by `ref` is still KEEN001, now
+  reported by the lowering (the desugarer can't tell the two apart). Rule 4 covers elements of owned arrays of owned
+  values and ref-returning calls of an owned type, besides fields.
+- **Overwrites store, then drop.** `x = new ...` creates the new value before the old one drops (Rust's order too).
+  With a pool at capacity that matters: the terminal's region scroll drops the top line first (`LineAt(top) =
+  default;`) so its buffer is back before the new line takes one. `= default` is the drop idiom, Rust's `drop(x)`.
+- **`move this` desugars to a trailing optional parameter**, `global::__KeenThis __keenThis = default`, so calls bind
+  unchanged and other files can see that a method consumes; the lowering removes it. A consuming method that returns
+  `this` (the builder steps) gets a drop flag, `__keenKeep`: the receiver moves to the caller instead of dropping. A
+  consuming call on `this` (inside the type) is KEEN004. On a type that isn't owned, `move this` only constrains callers.
+  `move this` with a `params` parameter is KEEN001.
+- **Disposable parameters borrow.** design.md says a by-value parameter of an owned type takes ownership; for the
+  `IDisposable` rule that would close every `Stream` or `Socket` passed to a `.keen` method (Router's `Pump(Socket)`).
+  So a value is owned by the `IDisposable` rule only where the code creates it: a local initialized by `new` or a call
+  (not a variable, field or property read), or a field of a `.keen` owned type that some assignment in the type gives a
+  created value. `Task` and its subclasses are excluded (disposing a running task throws).
+- **KEEN008 is info**, printed as `info KEEN008` by the CLI (MSBuild shows it as a message); the `using var` stays C#.
+
+### Patina interplay
+
+What phase 2 found, against Patina.NET 1.2.0:
+
+1. **Element moves and ref-return moves are quiet.** `Own.Take(ref a[i])`, `Own.Take(ref LineAt(i))` and
+   `Drop.Replace(ref LineAt(i), ...)` need nothing: Patina accepts a `ref` to an element or a ref-returning call. The
+   hand-written `Pooled` needed `Own.Escape` to store a lease in a ring entry; the lowered code stores through
+   `Drop.Replace`, whose `[Owns]` parameter Patina understands.
+2. **Patina still doesn't track owners inside array elements**, so it can't see a line that is never dropped. In the
+   Keen# version that can't happen by construction: the compiler drops `OwnerArray<T>` elements and every overwrite.
+3. **PAT026 on owned element types.** `OwnerArray<Res>` with a move-only `Res` needs `OwnerArray<[MoveSafe] T>`, and
+   then `OwnerArray<T>`'s own use of `OwnedArray<T>` and `Lease<T>` (whose `T` isn't `[MoveSafe]`, because they expose
+   `Memory<T>`) is PAT026. Those types hold the array and never copy an element, so `KeenSharp.Core` suppresses PAT026
+   around those three lines.
+4. **Consuming methods.** `(move b).Build()` lowers to `Own.Move(ref b).Build()`, so a later use of `b` is PAT002 at
+   the `.keen` line, as for any move. The receiver's drop (`this.Dispose()` in the `finally`) is quiet.
+5. **An explicit `Dispose()` on an owned local is PAT004** at the compiler's drop ("may already have been released"):
+   correct, since Keen# code doesn't call `Dispose`.
+
+**Patina changes that would help** (not made here): a way to mark a generic type as holding `T` without copying it
+that doesn't also forbid `Memory<T>` members (or treating `Memory<T>` as a borrow, as `Span<T>` is), which would remove
+the PAT026 pragma; and ownership tracking through array elements (`ref a[i]`), which would let Patina check
+hand-written C# rings like `CellBuffer.Pooled`. Phase 1's request (a recognized clearing move) still stands: the drop
+pragmas are still there.
+
+### Not handled in phase 2
+
+- `T[]` in generic arguments (`List<byte[]>`), lambda parameters, indexers, delegates, interface implementations and
+  `ref T[]` locals (write `ref var`) is not rewritten. Multi-dimensional arrays, array initializers and `stackalloc`
+  stay C#. There is no `new(heap) T[n]`.
+- A `new T[n]` in a field or property initializer comes from the default, not a class allocator: an initializer
+  can't reach `this`. Assign it in a constructor to use the class allocator.
+- Only `KeenSharp.Pool<T>` serves arrays. `NativePool<T>` (an owned array over native memory) and `Arena` are not
+  allocators for `new` yet; `new C(...)` from an allocator is phase 3.
+- The lifetime rules in design.md ("values from a class-scoped allocator may not leave the instance") are not checked:
+  a frame from Router's pool can be returned to a caller. The pool's debug guard (disposing a pool with leases out
+  throws) catches it at run time.
+- Copying an owned struct is Patina's PAT010; the compiler doesn't add its own check. A `Span<T>` over an
+  `OwnerArray<T>` can copy elements out, like any span.
+- A `readonly struct` with owned fields, records with owned fields, and a conditional-access consuming call
+  (`b?.Build()`) are not handled.
