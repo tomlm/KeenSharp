@@ -37,6 +37,17 @@ lifetime rules.
 3. **Friction list.** Move the list below into spike-results.md as the milestone's exit write-up.
 4. **The optional generator,** only if the friction list shows hand-written pool fields and Dispose ordering
    are a real cost. So far it hasn't: each spike type has one pool field and one Dispose.
+5. **Patina rule: move-only types and generics** (design.md, "Move-only types and generics").
+   - A `[MoveSafe]` attribute for generic type parameters: the generic never duplicates a `T`, it only moves it.
+   - Passing an `[Owned]` (move-only) type to a type parameter that isn't `[MoveSafe]` is an error in strict mode.
+   - Inside a `[MoveSafe]` generic, an implicit copy of a `T` is an error.
+   - Open point: a type parameter used only by `ref` never copies (`AllocAssert.Zero<TState>(ref TState, ...)` takes
+     the spike's owned grid that way), so either the rule allows it or such helpers need `[MoveSafe]`.
+   - An annotation pack for the BCL generics that never duplicate `T` (`Span<T>`, `ReadOnlySpan<T>` as borrows).
+6. **`KeenSharp.Core`: `IAllocator` and `MemoryManager<T>`** (design.md, "Allocator kinds").
+   - An `IAllocator` interface over the heap, `Pool<T>` and `Arena`, so `new(x) T()` has one lowering target.
+   - A `MemoryManager<T>` over native buffers, so they reach `Memory<T>`-based APIs (`Stream.ReadAsync` and so on).
+   - mimalloc as an optional heap backend, behind the same interface.
 
 ### Friction list (draft)
 

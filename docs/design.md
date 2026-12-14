@@ -6,7 +6,11 @@ Dec 13, 2026 · @Tom Laird-McConnell
 
 **Write C#. without the garbage (collection).**
 
-Keen# code looks like ordinary C#, and that is the feature: `new`, `var`, classes and lambdas read the same, but they compile to code that makes zero GC allocations, with ownership and lifetimes checked by the compiler. Today the readable version of a C# hot path and the GC-free version are two different programs, one clean and allocating, the other full of pools, `try/finally`, guards and hand-written loops. Keen# makes them the same program.
+Keen# code looks like ordinary C#, and that is the feature: `new`, `var`, classes and lambdas read the same, but they compile to code that makes&#32;
+
+> **zero GC allocation**s, with **ownership and lifetimes checked by the compiler**.&#32;
+
+Today the readable version of a C# hot path and the GC-free version are two different programs, one clean and allocating, the other full of pools, `try/finally`, guards and hand-written loops. Keen# makes them the same program.
 
 Under the hood, memory is owned, borrowed and dropped under Rust-style rules, with scopes standing in for lifetime annotations and choosing where `new` gets its memory. The output is an ordinary .NET assembly, so any C# project can reference it as a NuGet package and teams adopt it one hot path at a time.
 
@@ -207,9 +211,36 @@ Library types, not keywords: `Gc<T>`, `Shared<T>`, `Pool<T>`, `Arena`, `Lease<T>
 
 ### Type kinds
 
-- **`class`**: a uniquely owned heap object. Assignment moves, it never copies the reference.
-- **`struct`**: a plain value, copied when it holds no owned fields and moved when it does.
+- **`class`**: a uniquely owned heap object. It is move-only and never copied implicitly.
+- **`struct`**: copyable when it holds no owned fields; move-only when it does.
 - **`ref struct`**: a scoped value that may hold borrows (views, iterators, readers).
+
+### Moves are explicit
+
+Moving out of a named variable always says `move`. Implicit moves happen only where the source can never be used again: returns and temporaries. This is the lesson of C++'s `auto_ptr`, whose moves looked like copies and left the source null at runtime; `unique_ptr` fixed it by forbidding copies and requiring an explicit `std::move`.
+
+```csharp
+var b = a;              // error: Buffer is move-only. Use 'move a' or 'a.Clone()'
+var b = move a;         // explicit transfer; a is dead
+Send(move b);           // passing ownership
+return b;               // implicit: b goes out of scope anyway
+Send(new Buffer());     // implicit: a temporary has no other owner
+```
+
+### Move-only types and generics
+
+Every BCL generic assumes `T` can be copied freely: `List<T>` copies elements when it grows, `Dictionary<K, V>` copies on rehash, LINQ copies values into iterators. An owned type inside such code would get a second owner, the same failure that made `auto_ptr` unusable in STL containers. Annotations cannot change the IL of compiled library code, so the rule is enforced where Keen# code meets it:
+
+- Move-only is part of the type (like Swift's `~Copyable`). Patina's `[Owned]` carries the same fact into plain C#.
+- Generic type parameters are copy-assuming unless declared otherwise. Keen# collections declare `[MoveSafe] T` and move elements on growth.
+- Passing a move-only type to an unannotated generic is a compile error (a Patina diagnostic in C#).
+- An annotation pack marks the few BCL generics that never duplicate `T`, such as `Span<T>` and `ReadOnlySpan<T>` used as borrows.
+
+```csharp
+var a = new System.Collections.Generic.List<Buffer>();  // error: Buffer is move-only; List<T> may copy T
+var b = new KeenSharp.Collections.List<Buffer>();         // OK: moves elements on growth
+var c = new System.Collections.Generic.List<int>();      // OK: int is copyable
+```
 
 ### The no-lifetimes rule
 
@@ -317,7 +348,7 @@ Allocators are dropped in reverse declaration order, after the values allocated 
 
 ### Allocator kinds
 
-Patina.Runtime's allocators are the foundation.
+The default heap tier is built on .NET's `NativeMemory` (`Alloc`, `AlignedAlloc`, `Realloc`, `Free`), a thin wrapper over the C runtime's malloc. .NET has no allocator abstraction, arenas, pools or allocation tracking over native memory; Patina.Runtime's allocators and the `IAllocator` interface are the layer Keen# adds on top, with mimalloc as an optional backend. Native buffers reach `Memory<T>`-based APIs through a custom `MemoryManager<T>`.
 
 | Kind | Allocate | Free | Best for |
 | --- | --- | --- | --- |
