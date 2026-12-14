@@ -24,7 +24,7 @@ Microsoft.Extensions.ObjectPool.ObjectPoolProvider::*
 KeenSharp.Pool`1::*
 KeenSharp.Lease`1::*
 KeenSharp.Arena::*
-KeenSharp.ObjectArena`1::*
+KeenSharp.InstancePool`1::*
 KeenSharp.OwnedArray`1::*
 KeenSharp.OwnerArray`1::*
 

@@ -189,14 +189,14 @@ public class PoolTests
 
     // Stand-ins with KeenSharp.Core's names: the list matches by full type name.
     private const string KeenSharpPoolUse = """
-        public int M(KeenSharp.ObjectArena<Node> arena)
+        public int M(KeenSharp.InstancePool<Node> objects)
         {
             var pool = new KeenSharp.Pool<int>(4);
             var lease = pool.New();
             var length = lease.Length;
             lease.Dispose();
             var array = new KeenSharp.OwnedArray<int>(lease);
-            return length + array.Length + arena.New().Value;
+            return length + array.Length + objects.NewObject().Value;
         }
         }
 
@@ -228,9 +228,9 @@ public class PoolTests
             }
 
             [AllocationFree(false)]
-            public sealed class ObjectArena<T> where T : class, new()
+            public sealed class InstancePool<T> where T : class, new()
             {
-                public T New() => new T();
+                public T NewObject() => new T();
             }
         """;
 

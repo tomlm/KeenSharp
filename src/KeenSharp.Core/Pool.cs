@@ -39,7 +39,7 @@ namespace KeenSharp;
 /// </remarks>
 /// <typeparam name="T">The element type of a buffer.</typeparam>
 [Owned]
-public struct Pool<T> : IDisposable
+public struct Pool<T> : IBufferPool<T>, IDisposable
 {
     private PoolState<T>? _state;
 
@@ -136,6 +136,48 @@ public struct Pool<T> : IDisposable
         }
 
         return state.TryTake(length, out lease);
+    }
+
+    /// <summary>
+    /// Takes a buffer of <paramref name="length"/> elements (at most <see cref="SlotLength"/>), zeroed, and hands back its
+    /// span and a token: what Keen#'s <c>Span&lt;T&gt; buf = new(pool) T[n];</c> lowers to, with the compiler writing
+    /// <see cref="Return"/> at the end of the block. From C#, prefer <see cref="New(int)"/>, whose lease Patina tracks.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative or longer than a slot.</exception>
+    /// <exception cref="InvalidOperationException">Every buffer is in use.</exception>
+    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
+    public readonly Span<T> Rent(int length, out PoolToken token)
+    {
+        var state = _state;
+        if (state is null || state.Disposed)
+        {
+            ThrowDisposed();
+        }
+
+        if ((uint)length > (uint)state.SlotLength)
+        {
+            ThrowLengthOutOfRange(length, state.SlotLength);
+        }
+
+        if (!state.TryRent(length, out var span, out token))
+        {
+            ThrowExhausted(state.Capacity);
+        }
+
+        return span;
+    }
+
+    /// <summary>
+    /// Gives back a buffer from <see cref="Rent"/>. The default token is ignored; returning a buffer twice (through a copy
+    /// of the token) throws. A buffer returned after the pool is disposed is dropped rather than pooled.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The buffer was already returned.</exception>
+    public readonly void Return(PoolToken token)
+    {
+        if (token.IsAllocated && _state is { } state)
+        {
+            state.Return(token);
+        }
     }
 
     /// <summary>
@@ -301,7 +343,7 @@ public struct Lease<T> : IDisposable
 
     /// <summary>
     /// Empties the lease and hands its buffer and bookkeeping to the caller (an <see cref="OwnedArray{T}"/>), which then
-    /// returns the buffer through <see cref="PoolState{T}.Return"/>. Returns null for an empty lease.
+    /// returns the buffer through <see cref="PoolState{T}.Return(int, int, T[])"/>. Returns null for an empty lease.
     /// </summary>
     internal T[]? Detach(out PoolState<T>? pool, out int length, out int slot, out int generation)
     {
@@ -330,6 +372,9 @@ internal sealed class PoolState<T>
     private readonly int[] _freeStack;
     private readonly int[] _generations;
 
+    // The array each slot rented through a token (Rent), so Return(token) can find it; null for a lease's slot.
+    private readonly T[]?[] _rented;
+
     public PoolState(int capacity, int slotLength)
     {
         Capacity = capacity;
@@ -337,6 +382,7 @@ internal sealed class PoolState<T>
         _arrays = ArrayPool<T>.Create(maxArrayLength: slotLength, maxArraysPerBucket: capacity);
         _freeStack = new int[capacity];
         _generations = new int[capacity];
+        _rented = new T[]?[capacity];
         FreeCount = capacity;
 
         // Lowest slot on top, so slots are handed out in order.
@@ -367,6 +413,39 @@ internal sealed class PoolState<T>
         Array.Clear(array, 0, length);
         lease = new Lease<T>(this, array, length, slot, _generations[slot]);
         return true;
+    }
+
+    /// <summary>Takes a slot and its array for <see cref="Pool{T}.Rent"/>: the array stays here until the token comes back.</summary>
+    public bool TryRent(int length, out Span<T> span, out PoolToken token)
+    {
+        if (FreeCount == 0)
+        {
+            span = default;
+            token = default;
+            return false;
+        }
+
+        var slot = _freeStack[--FreeCount];
+        var array = _arrays.Rent(SlotLength);
+        Array.Clear(array, 0, length);
+        span = new Span<T>(array, 0, length);
+        _rented[slot] = Own.Escape(array);   // held until the token comes back; Return(token) gives it to the ArrayPool
+        token = new PoolToken(slot, _generations[slot]);
+        return true;
+    }
+
+    /// <summary>Returns the array a token's slot holds.</summary>
+    public void Return(PoolToken token)
+    {
+        var slot = token.Slot - 1;
+        if ((uint)slot >= (uint)_rented.Length || _rented[slot] is not { } array || _generations[slot] != token.Generation)
+        {
+            ThrowDoubleReturn();
+            return;
+        }
+
+        _rented[slot] = null;
+        Return(slot, token.Generation, array);
     }
 
     public void Return(int slot, int generation, [Owns] T[] array)
