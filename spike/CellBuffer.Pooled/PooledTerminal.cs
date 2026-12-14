@@ -17,7 +17,7 @@ namespace CellBuffer.Pooled;
 /// </para>
 /// <code>
 /// class Line { BufferCell[cols] cells; bool wrapped; ... }
-/// class TerminalBuffer { using new Pool&lt;Line&gt;(capacity, cols); Ring&lt;Line&gt; lines; ... }
+/// class TerminalBuffer { Pool&lt;BufferCell&gt; pool = new(capacity, cols); Ring&lt;Line&gt; lines; ... new(pool) BufferCell[cols] ... }
 /// </code>
 /// <para>
 /// Where the baseline writes <c>new BufferLine(cols)</c>, this calls <c>pool.New()</c>. Where the baseline lets a line go
@@ -39,8 +39,8 @@ namespace CellBuffer.Pooled;
 /// owners inside array elements; it doesn't see through the native variant's pointers either).
 /// </para>
 /// <para>
-/// <c>[assembly: PooledGC]</c>: after warm-up, no operation makes a GC allocation. Creating the terminal, and a resize
-/// that needs a new pool, allocate the pool's bookkeeping once.
+/// Managed <c>Pool&lt;T&gt;</c> backing: after warm-up, no operation makes a GC allocation. Creating the terminal, and a
+/// resize that needs a new pool, allocate the pool's bookkeeping once (inside KeenSharp.Core).
 /// </para>
 /// </remarks>
 [Owned]

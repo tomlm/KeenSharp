@@ -25,7 +25,7 @@ namespace KeenSharp.Native;
 /// </remarks>
 /// <typeparam name="T">The element type of a slot.</typeparam>
 [Owned]
-public unsafe struct NativePool<T> : IAllocator, IDisposable
+public unsafe struct NativePool<T> : IBufferPool<T>, IAllocator, IDisposable
     where T : unmanaged
 {
     [Owns]
@@ -88,6 +88,54 @@ public unsafe struct NativePool<T> : IAllocator, IDisposable
         new Span<T>(data, _state->SlotLength).Clear();
         lease = new NativeLease<T>(_state, slot, data);
         return true;
+    }
+
+    /// <summary>
+    /// Takes a free slot and hands back its first <paramref name="length"/> elements, zeroed, and a token: what Keen#'s
+    /// <c>Span&lt;T&gt; buf = new(pool) T[n];</c> lowers to, with the compiler writing <see cref="Return"/> at the end of the
+    /// block. From C#, prefer <see cref="New"/>, whose lease Patina tracks.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative or longer than a slot.</exception>
+    /// <exception cref="InvalidOperationException">Every slot is in use.</exception>
+    public readonly Span<T> Rent(int length, out PoolToken token)
+    {
+        ThrowIfDisposed();
+        var state = _state;
+        if ((uint)length > (uint)state->SlotLength)
+        {
+            ThrowLengthOutOfRange(length, state->SlotLength);
+        }
+
+        var slot = PoolState.Take(state);
+        if (slot < 0)
+        {
+            ThrowExhausted(state->Capacity);
+        }
+
+        var data = (T*)PoolState.SlotAddress(state, slot);
+        var span = new Span<T>(data, length);
+        span.Clear();
+        token = new PoolToken(slot, generation: 0);
+        return span;
+    }
+
+    /// <summary>Gives back a slot from <see cref="Rent"/>. The default token is ignored; returning a slot twice throws.</summary>
+    /// <exception cref="InvalidOperationException">The slot was already returned.</exception>
+    public readonly void Return(PoolToken token)
+    {
+        if (!token.IsAllocated)
+        {
+            return;
+        }
+
+        ThrowIfDisposed();
+        var slot = token.Slot - 1;
+        if ((uint)slot >= (uint)_state->Capacity)
+        {
+            ThrowNotFromThisPool();
+        }
+
+        PoolState.Return(_state, slot);
     }
 
     /// <summary>Always true: a block's slot goes back to the pool when it is freed.</summary>
@@ -166,17 +214,21 @@ public unsafe struct NativePool<T> : IAllocator, IDisposable
     private static void ThrowDisposed() => throw new ObjectDisposedException(nameof(NativePool<T>));
 
     // Panics: formatting the message allocates, which is fine on the way out.
-    [AllowGC("panic message")]
     private static void ThrowExhausted(int capacity)
         => throw new InvalidOperationException($"All {capacity} slots of the NativePool<{typeof(T).Name}> are in use.");
 
-    [AllowGC("panic message")]
+    private static void ThrowNotFromThisPool()
+        => throw new ArgumentException($"The token doesn't name a slot of this NativePool<{typeof(T).Name}>.", "token");
+
+    private static void ThrowLengthOutOfRange(int length, int slotLength)
+        => throw new ArgumentOutOfRangeException(
+            nameof(length), length, $"A NativePool<{typeof(T).Name}> hands out buffers of up to {slotLength} elements.");
+
     private static void ThrowDoesNotFit(nuint size, nuint alignment, int slotBytes)
         => throw new ArgumentException(
             $"A block of {size} bytes aligned to {alignment} doesn't fit a {slotBytes}-byte, 16-aligned slot of the NativePool<{typeof(T).Name}>.",
             nameof(size));
 
-    [AllowGC("panic message")]
     private static void ThrowLeasesOutstanding(int outstanding)
         => throw new InvalidOperationException(
             $"A NativePool<{typeof(T).Name}> was disposed with {outstanding} lease(s) still out. Return every lease before disposing its pool.");

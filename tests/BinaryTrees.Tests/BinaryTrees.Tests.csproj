@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Output checks for the binary-trees variants in benchmarks/BinaryTrees, against the expected/ fixtures. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Off by default: these are slow and heavy. 'dotnet test -p:KeenSharpSlowTests=true' runs them. -->
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' == 'true'">true</IsTestProject>
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' != 'true'">false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.CSharpGC\BinaryTrees.CSharpGC.csproj" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.PooledGC\BinaryTrees.PooledGC.csproj" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.NoGC\BinaryTrees.NoGC.csproj" />
+    <!-- Both compile binarytrees.ks, so both define BinaryTrees.BinaryTrees: the tests tell them apart by alias. -->
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.Keen\BinaryTrees.Keen.csproj" Aliases="keen" />
+    <ProjectReference Include="..\..\benchmarks\BinaryTrees\BinaryTrees.KeenNative\BinaryTrees.KeenNative.csproj" Aliases="keennative" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\benchmarks\BinaryTrees\expected\*.txt" LinkBase="expected" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

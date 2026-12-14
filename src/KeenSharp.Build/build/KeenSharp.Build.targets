@@ -1,63 +1,137 @@
 <Project>
 
   <!--
-    KeenSharp build integration, for a project that sets <KeenSharpVerifyLevel>:
+    KeenSharp build integration:
+      - .ks files are lowered to C# before CoreCompile (KeenSharpCompile, below).
       - PatinaStrict=true: Patina's ownership warnings become errors (Patina.NET 1.1+).
-      - After CoreCompile, keensharp-verify checks the compiled assembly against its allocation level. Violations
-        show up as build errors with source locations.
-
-    Levels (the same rules KS001-KS005 run at both):
-      PooledGC   the default target: no new GC allocations in steady state outside [AllowGC]; calls into recognized
-                 managed pools (ArrayPool<T>, KeenSharp.Pool<T>, ObjectPool<T>, ...) are allowed.
-      NoGC       the strict opt-in: no GC allocations at all outside [AllowGC]; managed pools are rejected (KS006).
-
-    The property only turns the tooling on and says which level to expect. The level itself is declared in code,
-    [assembly: PooledGC] or [assembly: NoGC], so the assembly carries its promise; if the two disagree (or the
-    attribute is missing) the verifier fails the build with KS000.
+      - Optionally, with <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>, keensharp-allocations checks the
+        compiled assembly after CoreCompile: every allocation in code marked [AllocationFree] (KeenSharp.Annotations)
+        shows up as a build warning (KS001-KS005) with a source location. Off by default.
 
     Properties:
-      KeenSharpVerifyLevel         PooledGC or NoGC (required).
-      KeenSharpVerify=false        skip the IL verifier.
-      PatinaStrict=false            keep Patina's default severities.
-      KeenSharpVerifierPath        path to keensharp-verify.dll (defaults to the package's tools folder).
+      PatinaStrict=false                  keep Patina's default severities.
+      KeenSharpCheckAllocations=true      run the allocation check after build.
+      KeenSharpAllocationsToolPath        path to keensharp-allocations.dll (defaults to the package's tools folder).
 
     Properties only feed conditions and commands here, so this file can be imported anywhere in a project:
     MSBuild evaluates every property before any item or target.
   -->
   <PropertyGroup>
     <PatinaStrict Condition="'$(PatinaStrict)' == ''">true</PatinaStrict>
-    <KeenSharpVerify Condition="'$(KeenSharpVerify)' == ''">true</KeenSharpVerify>
-    <KeenSharpVerifierPath Condition="'$(KeenSharpVerifierPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp-verify.dll</KeenSharpVerifierPath>
+    <KeenSharpCheckAllocations Condition="'$(KeenSharpCheckAllocations)' == ''">false</KeenSharpCheckAllocations>
+    <KeenSharpAllocationsToolPath Condition="'$(KeenSharpAllocationsToolPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp-allocations.dll</KeenSharpAllocationsToolPath>
     <_KeenSharpDotnet>$(DOTNET_HOST_PATH)</_KeenSharpDotnet>
     <_KeenSharpDotnet Condition="'$(_KeenSharpDotnet)' == ''">dotnet</_KeenSharpDotnet>
     <_KeenSharpRefsFile>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-refs.txt</_KeenSharpRefsFile>
-    <_KeenSharpVerifyStamp>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-verified</_KeenSharpVerifyStamp>
+    <_KeenSharpAllocationsStamp>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-allocations-checked</_KeenSharpAllocationsStamp>
   </PropertyGroup>
 
-  <Target Name="KeenSharpCheckVerifyLevel" BeforeTargets="CoreCompile">
-    <Error Condition="'$(KeenSharpVerifyLevel)' != 'PooledGC' and '$(KeenSharpVerifyLevel)' != 'NoGC'"
-           Code="KS000"
-           Text="KeenSharpVerifyLevel is '$(KeenSharpVerifyLevel)'; use PooledGC or NoGC." />
-  </Target>
-
-  <Target Name="KeenSharpVerify"
+  <Target Name="KeenSharpCheckAllocations"
           AfterTargets="CoreCompile"
-          Condition="'$(KeenSharpVerify)' == 'true'"
-          Inputs="@(IntermediateAssembly);$(KeenSharpVerifierPath)"
-          Outputs="$(_KeenSharpVerifyStamp)">
+          Condition="'$(KeenSharpCheckAllocations)' == 'true'"
+          Inputs="@(IntermediateAssembly);$(KeenSharpAllocationsToolPath)"
+          Outputs="$(_KeenSharpAllocationsStamp)">
 
     <WriteLinesToFile File="$(_KeenSharpRefsFile)" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
 
-    <!-- Exec turns the verifier's canonical "file(line,col): error KS001: ..." lines into build errors, and fails
-         when any were logged; the exit code would only add a redundant MSB3073. -->
-    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpVerifierPath)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; --refs-file &quot;$(_KeenSharpRefsFile)&quot; --level $(KeenSharpVerifyLevel)"
+    <!-- Exec turns the tool's canonical "file(line,col): warning KS001: ..." lines into build warnings. -->
+    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpAllocationsToolPath)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; --refs-file &quot;$(_KeenSharpRefsFile)&quot;"
           IgnoreExitCode="true"
           StandardOutputImportance="normal" />
 
-    <Touch Files="$(_KeenSharpVerifyStamp)" AlwaysCreate="true" />
+    <Touch Files="$(_KeenSharpAllocationsStamp)" AlwaysCreate="true" />
 
     <ItemGroup>
-      <FileWrites Include="$(_KeenSharpRefsFile);$(_KeenSharpVerifyStamp)" />
+      <FileWrites Include="$(_KeenSharpRefsFile);$(_KeenSharpAllocationsStamp)" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Keen# source. Every .ks file in the project is a KeenCompile item. Before CoreCompile, keensharp lowers them all,
+    together, to C#: $(IntermediateOutputPath)keen\<name>.ks.cs, one per .ks file, with #line directives that point
+    back at the .ks source. The lowered files join Compile, so Csc, Patina and the allocation check run on them, and their
+    diagnostics (and the debugger) land on .ks lines. .ks and .cs files share the project and see each other's types.
+
+    The output files are named .ks.cs, not .g.cs: Roslyn treats .g.cs files as generated code, which analyzers that
+    skip generated code (Patina) would never check.
+
+    Properties:
+      EnableDefaultKeenCompileItems=false   don't include **/*.ks automatically; list KeenCompile items yourself.
+      KeenSharpCompilerPath                 path to keensharp.dll (defaults to the package's tools folder).
+      KeenSharpArenaChecks                  the debug check on arena objects: each arena object records its arena's
+                                            generation, and every member access through a reference to one throws
+                                            StaleArenaObjectException after the arena was reset or disposed. Defaults to
+                                            true in the Debug configuration and false otherwise; Release code has no
+                                            extra field, header or check. Set false to turn it off in Debug.
+
+    keensharp gets the project's references (@(ReferencePath)), its other Compile items, LangVersion, DefineConstants,
+    Nullable and AllowUnsafeBlocks. Keen# errors (KEEN0xx) print in MSBuild's canonical format at .ks locations and
+    fail the build. The step is incremental: it reruns when a .ks file, a C# file, a reference or an option changes.
+  -->
+  <PropertyGroup>
+    <KeenSharpCompilerPath Condition="'$(KeenSharpCompilerPath)' == ''">$(MSBuildThisFileDirectory)..\tools\net10.0\keensharp.dll</KeenSharpCompilerPath>
+    <KeenSharpArenaChecks Condition="'$(KeenSharpArenaChecks)' == '' and '$(Configuration)' == 'Debug'">true</KeenSharpArenaChecks>
+    <KeenSharpArenaChecks Condition="'$(KeenSharpArenaChecks)' == ''">false</KeenSharpArenaChecks>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableDefaultItems)' != 'false' and '$(EnableDefaultKeenCompileItems)' != 'false'">
+    <KeenCompile Include="**\*.ks" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="@(KeenCompile)" />
+    <AvailableItemName Include="KeenCompile" />
+  </ItemGroup>
+
+  <Target Name="_KeenSharpPrepareCompile" Condition="'@(KeenCompile)' != ''">
+    <PropertyGroup>
+      <_KeenSharpOutDir>$(IntermediateOutputPath)keen\</_KeenSharpOutDir>
+      <_KeenSharpArgsFile>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp.rsp</_KeenSharpArgsFile>
+      <_KeenSharpCompileRefsFile>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-compile-refs.txt</_KeenSharpCompileRefsFile>
+      <_KeenSharpCSharpFile>$(IntermediateOutputPath)$(MSBuildProjectName).keensharp-cs.txt</_KeenSharpCSharpFile>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <_KeenSharpOutput Include="@(KeenCompile->'$(_KeenSharpOutDir)%(Filename).ks.cs')" />
+      <_KeenSharpCSharp Include="@(Compile)" Exclude="@(_KeenSharpOutput)" />
+      <_KeenSharpArgs Include="compile;--out;$(_KeenSharpOutDir);--refs-file;$(_KeenSharpCompileRefsFile);--cs-file;$(_KeenSharpCSharpFile)" />
+      <_KeenSharpArgs Include="--lang-version;$(LangVersion)" Condition="'$(LangVersion)' != ''" />
+      <_KeenSharpArgs Include="--define;$(DefineConstants.Replace(';', ','))" Condition="'$(DefineConstants)' != ''" />
+      <_KeenSharpArgs Include="--nullable;$(Nullable)" Condition="'$(Nullable)' != ''" />
+      <_KeenSharpArgs Include="--unsafe" Condition="'$(AllowUnsafeBlocks)' == 'true'" />
+      <_KeenSharpArgs Include="--arena-checks" Condition="'$(KeenSharpArenaChecks)' == 'true'" />
+      <_KeenSharpArgs Include="@(KeenCompile->'%(FullPath)')" />
+    </ItemGroup>
+
+    <WriteLinesToFile File="$(_KeenSharpCompileRefsFile)" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_KeenSharpCSharpFile)" Lines="@(_KeenSharpCSharp->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_KeenSharpArgsFile)" Lines="@(_KeenSharpArgs)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <!--
+    After BeforeCompile: the SDK's own Compile generators (global usings, assembly info) run before BeforeCompile, so
+    the binding sees the same C# files CoreCompile will.
+  -->
+  <Target Name="KeenSharpCompile"
+          AfterTargets="BeforeCompile"
+          DependsOnTargets="_KeenSharpPrepareCompile"
+          Condition="'@(KeenCompile)' != ''"
+          Inputs="@(KeenCompile);@(_KeenSharpCSharp);@(ReferencePath);$(KeenSharpCompilerPath);$(_KeenSharpArgsFile);$(_KeenSharpCompileRefsFile);$(_KeenSharpCSharpFile)"
+          Outputs="@(_KeenSharpOutput)">
+
+    <!-- As with the allocation check: Exec turns the canonical "file(line,col): error KEEN001: ..." lines into errors. -->
+    <Exec Command="&quot;$(_KeenSharpDotnet)&quot; &quot;$(KeenSharpCompilerPath)&quot; @&quot;$(_KeenSharpArgsFile)&quot;"
+          IgnoreExitCode="true"
+          StandardOutputImportance="normal" />
+  </Target>
+
+  <Target Name="_KeenSharpAddLoweredFiles"
+          AfterTargets="KeenSharpCompile"
+          DependsOnTargets="_KeenSharpPrepareCompile"
+          Condition="'@(KeenCompile)' != ''">
+    <ItemGroup>
+      <Compile Include="@(_KeenSharpOutput)" Exclude="@(Compile)" />
+      <FileWrites Include="@(_KeenSharpOutput);$(_KeenSharpArgsFile);$(_KeenSharpCompileRefsFile);$(_KeenSharpCSharpFile)" />
     </ItemGroup>
   </Target>
 

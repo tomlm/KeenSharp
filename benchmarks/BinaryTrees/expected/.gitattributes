@@ -1,0 +1,2 @@
+# The fixtures are the exact bytes the programs must print (LF line endings): never convert them.
+* -text

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The optional allocation check (Mono.Cecil): reads a compiled assembly and its PDB, and reports GC allocations in the
+    code marked [AllocationFree] as warnings, rules KS001-KS005. keensharp-allocations (KeenSharp.Analyzers.Allocations.Cli)
+    runs it after build when a project sets <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="allocating-members.txt" LogicalName="KeenSharp.Analyzers.Allocations.allocating-members.txt" />
+    <EmbeddedResource Include="recognized-pools.txt" LogicalName="KeenSharp.Analyzers.Allocations.recognized-pools.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="KeenSharp.Analyzers.Allocations.Tests" />
+  </ItemGroup>
+
+</Project>

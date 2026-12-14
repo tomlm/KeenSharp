@@ -1,0 +1,47 @@
+# Allocators and pools the allocation analyzer recognizes, managed and native.
+#
+# Calls into these are allowed in [AllocationFree] code: they hand out memory that is reused, so steady-state code that
+# rents and returns through them makes no new GC allocations (native backings never touch the GC heap at all). The
+# analyzer counts them, so they stay visible. Creating a pool that is a class (new DefaultObjectPool<T>(...)) is still
+# a GC allocation (KS001); do it once, in unmarked setup code.
+#
+# A pool member that allocates on every call is listed in allocating-members.txt too, so KS004 still reports it:
+# MemoryPool<T>.Rent (an IMemoryOwner<T> object per call) and MemoryOwner<T>.Allocate (a MemoryOwner<T>).
+#
+# One entry per line: <type full name, generic arity as `N>::<member name>, or ::* for every member of the type.
+# A type also covers types derived from it. Lines starting with # are comments.
+
+# System.Buffers
+System.Buffers.ArrayPool`1::*
+System.Buffers.MemoryPool`1::*
+
+# Microsoft.Extensions.ObjectPool
+Microsoft.Extensions.ObjectPool.ObjectPool`1::*
+Microsoft.Extensions.ObjectPool.ObjectPool::*
+Microsoft.Extensions.ObjectPool.ObjectPoolProvider::*
+
+# KeenSharp.Core: the managed default backing.
+KeenSharp.Pool`1::*
+KeenSharp.Lease`1::*
+KeenSharp.Arena::*
+KeenSharp.InstancePool`1::*
+KeenSharp.OwnedArray`1::*
+KeenSharp.OwnerArray`1::*
+
+# KeenSharp.Native: the optional native backing.
+KeenSharp.Native.NativePool`1::*
+KeenSharp.Native.NativeLease`1::*
+KeenSharp.Native.NativeArena::*
+KeenSharp.Native.NativeHeap::*
+KeenSharp.Native.Allocator::*
+
+# Patina.Runtime
+Patina.Runtime.PooledBuffer`1::*
+Patina.Runtime.PooledList`1::*
+Patina.Runtime.PooledList::*
+Patina.Runtime.ValueBuffer`1::*
+Patina.Runtime.Rental`1::*
+
+# CommunityToolkit.HighPerformance
+CommunityToolkit.HighPerformance.Buffers.MemoryOwner`1::*
+CommunityToolkit.HighPerformance.Buffers.SpanOwner`1::*

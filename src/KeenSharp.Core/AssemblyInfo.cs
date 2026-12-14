@@ -1,3 +1,0 @@
-using KeenSharp;
-
-[assembly: PooledGC]

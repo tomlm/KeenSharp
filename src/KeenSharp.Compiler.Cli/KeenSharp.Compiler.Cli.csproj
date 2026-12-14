@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    keensharp: the Keen# compiler's command line. The build runs it out of process (like keensharp-allocations), so the
+    Roslyn it loads never conflicts with the one hosting MSBuild.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>keensharp</AssemblyName>
+    <RootNamespace>KeenSharp.Compiler.Cli</RootNamespace>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\KeenSharp.Compiler\KeenSharp.Compiler.csproj" />
+  </ItemGroup>
+
+</Project>

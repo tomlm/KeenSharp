@@ -1,17 +1,22 @@
 # Milestone 1 spike results
 
-**The claim:** plain C#, written under strict Patina ownership rules and checked by the IL verifier, can run a real
+> Since Dec 14, 2026, allocation checking is no longer part of the language ([plan.md](plan.md), decision 7). The
+> verification levels this spike used (`[assembly: PooledGC]`, `[assembly: NoGC]`, `[AllowGC]`) are gone, and the IL
+> verifier is now the optional `KeenSharp.Analyzers.Allocations`. The results below are unchanged; `CellBuffer.NoGC`
+> is a project name, not a level.
+
+**The claim:** plain C#, written under strict Patina ownership rules and checked by the IL allocation verifier, can run a real
 workload with flat steady-state allocations and equal or better throughput: on managed pools by default, and with zero
 GC allocations on native backings as an opt-in.
 
 **The workload:** the XTerm.NET terminal cell buffer, in four versions:
 
-| Version | Shape | Backing | Level |
-| --- | --- | --- | --- |
-| `CellBuffer.Baseline` | Trimmed copy, allocation behavior unchanged: lines are GC objects in a ring | GC | none |
-| `CellBuffer.Pooled` | The baseline's shape; every line is a `Lease<BufferCell>` from a `KeenSharp.Core` `Pool<BufferCell>` | Managed (`ArrayPool`) | `PooledGC` |
-| `CellBuffer.NativePooled` | The same shape; every line is a `NativeLease<BufferCell>` from a `KeenSharp.Native` `NativePool<BufferCell>` | Native | `NoGC` |
-| `CellBuffer.NoGC` | Every line in one native block; a line is a slot number | Native | `NoGC` |
+| Version | Shape | Backing |
+| --- | --- | --- |
+| `CellBuffer.Baseline` | Trimmed copy, allocation behavior unchanged: lines are GC objects in a ring | GC |
+| `CellBuffer.Pooled` | The baseline's shape; every line is a `Lease<BufferCell>` from a `KeenSharp.Core` `Pool<BufferCell>` | Managed (`ArrayPool`) |
+| `CellBuffer.NativePooled` | The same shape; every line is a `NativeLease<BufferCell>` from a `KeenSharp.Native` `NativePool<BufferCell>` | Native |
+| `CellBuffer.NoGC` | Every line in one native block; a line is a slot number | Native |
 
 `Pooled` and `NativePooled` are what Keen#'s `class Line` lowers to with a managed or a native pool in scope.
 
@@ -19,7 +24,7 @@ GC allocations on native backings as an opt-in.
 
 | Exit criterion | Status |
 | --- | --- |
-| Builds under strict Patina and the verifier at its declared level | Met. Every assembly checked, 0 violations: `CellBuffer.Pooled` (90 methods) and `KeenSharp.Core` (56) at `PooledGC`; `CellBuffer.NoGC` (91), `CellBuffer.NativePooled` (89) and `KeenSharp.Native` (76) at `NoGC`. The only `[AllowGC]` sites are panic messages, the debug-guard switch read, and the `NativeMemoryManager<T>` factories. |
+| Builds under strict Patina and the allocation verifier | Met. Every assembly checked, 0 violations: `CellBuffer.Pooled` (90 methods), `KeenSharp.Core` (56), `CellBuffer.NoGC` (91), `CellBuffer.NativePooled` (89) and `KeenSharp.Native` (76); the native ones were also checked to make no calls into managed pools. The only exempted members were panic messages, the debug-guard switch read, and the `NativeMemoryManager<T>` factories. |
 | Flat steady-state allocations | Met. The native rewrites allocate nothing on the GC heap in any benchmark or footprint run. The managed `Pooled` allocates nothing once its pool is warm. Its arrays are rented the first time scrollback grows, so the scroll-while-filling benchmark and process start-up show allocations, and the 10-second footprint runs show 0 bytes in the measured workload. |
 | Same behavior as the baseline | Met: shared behavior tests against all four, plus a differential fuzzer that compares full state after every step (40 seeds × 500 operations per rewrite). For both pooled variants it also checks that leases out always equal lines held. |
 | Equal or better throughput | Met. Every rewrite is equal or faster in every scenario except scroll-while-filling, which is too noisy to call. The managed pool is the slowest rewrite on region scrolls and scroll-down, and still not slower than the baseline. |
@@ -124,7 +129,7 @@ It came up while writing `CellBuffer.NoGC`, `CellBuffer.NativePooled`, `CellBuff
 | **Fixed-size slots.** A pool's slot length is fixed, so a terminal resize to a new width needed a design choice. The first version took every line from a new pool on a width change, and was 2× slower than the baseline. The fix makes slots longer than lines and keeps the pool. | `new Line()` from a scope's allocator; how slots are sized is the allocator's business. |
 | **Array elements hide ownership too.** The managed `CellBuffer.Pooled` keeps its line entries (each holding a lease) in a rented array. Patina doesn't track owners inside array elements, so storing a lease there needed `Own.Escape`, and the lease-count invariant in the tests is again the only check. | Collections of owned values are owned types: the compiler drops their elements and checks moves in and out. |
 | **Warm-up differs by backing.** A managed pool rents each array the first time it is needed, so growing scrollback allocates until the pool is warm, where the native slab exists up front. Zero-allocation tests had to say "after warm-up" explicitly. | Scope-routed `new` picks the backing; pre-warming a pool is one option on the allocator, not a code change. |
-| **The backing is not a one-line change in C#.** `Pooled` and `NativePooled` share their logic, but about 80 of their ~580 lines differ: pointer versus `ref` syntax, the pool and lease types, and where the line entries live (a managed lease holds an array reference, so it can't sit in native memory). | Swapping `using new Pool<T>(...)` for `using new NativePool<T>(...)` is the whole change; the lowering adapts. |
+| **The backing is not a one-line change in C#.** `Pooled` and `NativePooled` share their logic, but about 80 of their ~580 lines differ: pointer versus `ref` syntax, the pool and lease types, and where the line entries live (a managed lease holds an array reference, so it can't sit in native memory). | Swapping `new Pool<T>(...)` for `new NativePool<T>(...)` where the pool is created is the whole change; the lowering adapts. |
 
 ## What it took
 
@@ -155,10 +160,9 @@ rented from `ArrayPool<T>` (a managed lease holds an array reference, which can'
   outgrow the slots or outnumber them.
 
 The native allocators lived in `KeenSharp.Core` at the time and are now the optional `KeenSharp.Native`. It is plain
-C#, and it is itself NoGC and verified: `NativePool<T>`/`NativeLease<T>` (fixed slots over one native block, with an
+C#, and it is itself allocation-free and was checked by the verifier: `NativePool<T>`/`NativeLease<T>` (fixed slots over one native block, with an
 in-use flag per slot so a double return throws) and `NativeArena` (chunked bump allocation). `KeenSharp.Core` now holds
-the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over pooled byte chunks, at
-`[assembly: PooledGC]`.
+the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over pooled byte chunks.
 
 **What the tools caught**
 
@@ -172,9 +176,9 @@ the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over p
   PAT021. That is half of the "allocation can't outlive its allocator" rule, working without changes.
 - **Patina missed** a planted lease leak in the native-pool variant (now `CellBuffer.NativePooled`), because the lease sits in a native array behind a
   raw pointer. The tests' lease-count invariant caught it (42 failing tests).
-- **The verifier** found nothing to reject in the final code. A planted `new List<int>()` fails the build with
-  `error KS001` at the right file and line. In the allocator library it lists the three `[AllowGC]` sites, so the
-  exceptions stay visible.
+- **The allocation verifier** (now the optional analyzer) found nothing to reject in the final code. A planted
+  `new List<int>()` was reported as KS001 at the right file and line. In the allocator library it listed the three
+  exempted members, so the exceptions stayed visible.
 
 ## Not covered by the spike
 
@@ -183,3 +187,13 @@ the managed default: `Pool<T>`/`Lease<T>` over `ArrayPool<T>` and `Arena` over p
 - **No VT parser:** the benchmarks drive the buffer directly, not through a parser.
 - **Single machine:** the numbers come from one laptop, and its run-to-run variance is visible in the error
   columns.
+
+## Milestone 2: the Keen# port
+
+`spike/CellBuffer.Keen` is `CellBuffer.Pooled` written in Keen# (`KeenTerminal.ks`, no hand-written `Dispose`
+calls), compiled by the Keen# compiler and clean under the allocation check (96 methods, 0 violations, nothing exempted). It
+passes the same behavior tests, differential fuzzer and allocation tests. Against the hand-written `Pooled` it
+allocates the same (nothing in steady state) and runs within noise on print, erase, resize and scroll at capacity;
+region scrolls and scroll-downs are 9–15% slower (line moves go through `Own.Take` and `Drop.Replace`). Numbers and
+settings are in [milestone2.md, "Phase 2 as built"](milestone2.md#phase-2-as-built).
+

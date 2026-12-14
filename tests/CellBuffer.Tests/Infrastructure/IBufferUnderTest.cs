@@ -53,12 +53,13 @@ public static class Buffers
     public const string NoGC = "NoGC";
     public const string Pooled = "Pooled";
     public const string NativePooled = "NativePooled";
+    public const string Keen = "Keen";
 
-    /// <summary>Every implementation: the baseline and the three rewrites.</summary>
-    public static TheoryData<string> All => new() { Baseline, NoGC, Pooled, NativePooled };
+    /// <summary>Every implementation: the baseline, the three hand-written rewrites, and the Keen# port of Pooled.</summary>
+    public static TheoryData<string> All => new() { Baseline, NoGC, Pooled, NativePooled, Keen };
 
     /// <summary>The rewrites, each checked against the baseline.</summary>
-    public static readonly string[] Rewrites = [NoGC, Pooled, NativePooled];
+    public static readonly string[] Rewrites = [NoGC, Pooled, NativePooled, Keen];
 
     public static IBufferUnderTest Create(string name, int cols, int rows, int scrollback) => name switch
     {
@@ -66,6 +67,7 @@ public static class Buffers
         NoGC => new NoGCBuffer(cols, rows, scrollback),
         Pooled => new PooledBuffer(cols, rows, scrollback),
         NativePooled => new NativePooledBuffer(cols, rows, scrollback),
+        Keen => new KeenBuffer(cols, rows, scrollback),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -318,6 +320,68 @@ internal sealed class NativePooledBuffer : IBufferUnderTest, IPooledBuffer
         => _terminal.Print(Encoding.ASCII.GetBytes(ascii), new NativePooled.AttributeData(fg, bg, extended));
     public void SetCell(int x, int y, int codePoint, int width)
         => _terminal.SetCell(x, y, new NativePooled.BufferCell(codePoint, width, NativePooled.AttributeData.Default));
+    public void LineFeed(bool isWrapped = false) => _terminal.LineFeed(isWrapped);
+    public void CarriageReturn() => _terminal.CarriageReturn();
+    public void SetCursor(int x, int y) => _terminal.SetCursor(x, y);
+    public void SetScrollRegion(int top, int bottom) => _terminal.SetScrollRegion(top, bottom);
+    public void ResetScrollRegion() => _terminal.ResetScrollRegion();
+    public void ScrollUp(int lines, bool isWrapped = false) => _terminal.ScrollUp(lines, isWrapped);
+    public void ScrollDown(int lines) => _terminal.ScrollDown(lines);
+    public void EraseInLine(int mode) => _terminal.EraseInLine(mode);
+    public void EraseInDisplay(int mode) => _terminal.EraseInDisplay(mode);
+    public void Resize(int cols, int rows) => _terminal.Resize(cols, rows);
+
+    public int LineWidth(int line) => _terminal.GetLine(line).Length;
+    public bool IsWrapped(int line) => _terminal.IsWrapped(line);
+
+    public CellView Cell(int line, int col)
+    {
+        var cell = _terminal.GetLine(line)[col];
+        return new CellView(cell.CodePoint, cell.Width, cell.Attributes.Fg, cell.Attributes.Bg, cell.Attributes.Extended);
+    }
+
+    public string Text(int line, bool trimRight = true)
+    {
+        Span<char> text = stackalloc char[LineWidth(line) * 2];
+        return new string(text[.._terminal.WriteText(line, text, trimRight)]);
+    }
+
+    public void Dispose() => _terminal.Dispose();
+}
+
+/// <summary>The Keen# port of the pooled terminal (spike/CellBuffer.Keen, compiled from KeenTerminal.ks).</summary>
+internal sealed class KeenBuffer : IBufferUnderTest, IPooledBuffer
+{
+    private CellBuffer.Keen.KeenTerminal _terminal;
+
+    public KeenBuffer(int cols, int rows, int scrollback) => _terminal = new CellBuffer.Keen.KeenTerminal(cols, rows, scrollback);
+
+    public ref CellBuffer.Keen.KeenTerminal Terminal => ref _terminal;
+    public string Name => Buffers.Keen;
+    public int Cols => _terminal.Cols;
+    public int Rows => _terminal.Rows;
+    public int Length => _terminal.Length;
+    public int MaxLength => _terminal.MaxLength;
+    public int YBase => _terminal.YBase;
+    public int YDisp => _terminal.YDisp;
+    public int X => _terminal.X;
+    public int Y => _terminal.Y;
+    public int ScrollTop => _terminal.ScrollTop;
+    public int ScrollBottom => _terminal.ScrollBottom;
+    public long TrimmedLines => _terminal.TrimmedLines;
+    public int LeasesInUse => _terminal.LeasesInUse;
+
+    public int ViewportY
+    {
+        get => _terminal.ViewportY;
+        set => _terminal.ViewportY = value;
+    }
+
+    public void SetEraseAttributes(int fg, int bg, int extended) => _terminal.EraseAttributes = new CellBuffer.Keen.AttributeData(fg, bg, extended);
+    public void Print(string ascii, int fg = 256, int bg = 257, int extended = 0)
+        => _terminal.Print(Encoding.ASCII.GetBytes(ascii), new CellBuffer.Keen.AttributeData(fg, bg, extended));
+    public void SetCell(int x, int y, int codePoint, int width)
+        => _terminal.SetCell(x, y, new CellBuffer.Keen.BufferCell(codePoint, width, CellBuffer.Keen.AttributeData.Default));
     public void LineFeed(bool isWrapped = false) => _terminal.LineFeed(isWrapped);
     public void CarriageReturn() => _terminal.CarriageReturn();
     public void SetCursor(int x, int y) => _terminal.SetCursor(x, y);

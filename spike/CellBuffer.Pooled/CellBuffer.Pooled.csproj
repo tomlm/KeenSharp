@@ -3,14 +3,15 @@
   <!--
     The milestone 1 spike's managed-pool variant, on Keen#'s default backing: the baseline's shape (a ring of line
     objects) with every line a Lease<BufferCell> from a KeenSharp.Core Pool<BufferCell> (ArrayPool-backed). This is
-    what Keen#'s 'class Line' with a class-scoped 'using new Pool<Line>(...)' lowers to. [assembly: PooledGC], strict
-    Patina, verified after every build. CellBuffer.NativePooled is the same shape over KeenSharp.Native.
+    what Keen#'s 'class Line' with a class-scoped 'using new Pool<Line>(...)' lowers to. Managed Pool<T> backing, strict
+    Patina, and [assembly: AllocationFree] checked by the opt-in allocation check after every build.
+    CellBuffer.NativePooled is the same shape over KeenSharp.Native.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>CellBuffer.Pooled</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks> <!-- Print pins the line to drop bounds checks, as the native variant does -->
-    <KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>
+    <KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>
   </PropertyGroup>
 
   <ItemGroup>

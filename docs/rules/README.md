@@ -1,53 +1,50 @@
-# KeenSharp verifier rules
+# KeenSharp allocation analyzer rules
 
-`keensharp-verify` checks every method body of an assembly against the allocation level it declares, and fails
-the build on violations. Members and types marked `[AllowGC]` are skipped, along with the compiler-generated code for
-them (lambdas, local functions, iterator and async state machines), and every `[AllowGC]` site is listed in the
-verifier's summary.
+`KeenSharp.Analyzers.Allocations` is optional tooling, not part of the language: Keen# allows GC allocations anywhere,
+as C# does. The analyzer (`keensharp-allocations`) reads a built assembly with Mono.Cecil and warns about GC-heap
+allocations in the code you mark:
 
-## Levels
+- `[AllocationFree]` on a method, constructor, property, event, class or struct, or `[assembly: AllocationFree]` for
+  every type. The nearest marker wins.
+- `[AllocationFree(false)]` leaves a member or type out, for example one-time setup or output under an
+  assembly-level marker.
+- Compiler-generated code for a marked member (lambdas, local functions, iterator and async state machines) is checked
+  with it.
 
-| Level | Attribute | Promise | Rules |
-| --- | --- | --- | --- |
-| Pooled (default target) | `[assembly: PooledGC]` | No new GC allocations in steady state outside `[AllowGC]`; recognized managed pools are allowed | KS001-KS005 |
-| Zero-GC (opt-in) | `[assembly: NoGC]` | No GC allocations at all outside `[AllowGC]`; memory comes from native backings | KS001-KS006 |
+Allocating through an allocator or pool is fine, managed or native: KeenSharp's `Arena`, `Pool<T>`, `InstancePool<T>`,
+`OwnedArray<T>` and `NativeArena`, `ArrayPool<T>`, and the others in
+[recognized-pools.txt](../../src/KeenSharp.Analyzers.Allocations/recognized-pools.txt). So is `throw new X(...)`: an
+exception allocates only on a failure path.
 
-- An assembly with neither attribute is not checked. `--all` checks it anyway, at the `PooledGC` level, to see how far
-  hand-written C# is from qualifying.
-- An assembly with both attributes fails with KS000, and nothing else is checked.
-- The verifier is static: it can't see "steady state". At the `PooledGC` level that means renting and returning
-  through a recognized pool is allowed, and every other allocation (including creating a pool that is a class) needs
-  `[AllowGC]`, typically on one-time setup. The runtime half of the promise is a test: `AllocAssert.Zero` from
-  KeenSharp.Testing asserts that `GC.GetAllocatedBytesForCurrentThread()` stays flat after warm-up.
+The analyzer is static, so it can't see "steady state". The runtime check is a test: `AllocAssert.Zero` from
+KeenSharp.Testing asserts that `GC.GetAllocatedBytesForCurrentThread()` stays flat after warm-up.
 
 ## Rules
 
-| Rule | Severity | Level | Rejects |
-| --- | --- | --- | --- |
-| KS000 | Error | both | An invalid level: both attributes, or a level that disagrees with the build's `KeenSharpVerifyLevel` |
-| [KS001](KS001.md) | Error | both | `new` of a reference type: classes, delegates, closures, iterator state machines |
-| [KS002](KS002.md) | Error | both | Boxing a value type |
-| [KS003](KS003.md) | Error | both | Allocating a managed array |
-| [KS004](KS004.md) | Error | both | Calling a member known to allocate (including pool members that allocate per call) |
-| [KS005](KS005.md) | Warning | both | A `System.String` literal outside a throw path |
-| [KS006](KS006.md) | Error | `NoGC` | Calling into a recognized managed pool |
+| Rule | Severity | Reports |
+| --- | --- | --- |
+| KS000 | Error | The assembly can't be read |
+| [KS001](KS001.md) | Warning | `new` of a reference type: classes, delegates, closures, iterator state machines |
+| [KS002](KS002.md) | Warning | Boxing a value type |
+| [KS003](KS003.md) | Warning | Allocating a managed array |
+| [KS004](KS004.md) | Warning | Calling a member known to allocate (including pool members that allocate per call) |
+| [KS005](KS005.md) | Warning | A `System.String` literal outside a throw path |
+
+KS006 (a managed pool in a `NoGC` assembly) was removed with the verification levels on Dec 14, 2026.
 
 ## Running it
 
-In a project, set `<KeenSharpVerifyLevel>PooledGC</KeenSharpVerifyLevel>` (or `NoGC`) and declare the same level in
-code; the verifier runs after compilation through `KeenSharp.Build.targets`. The property only turns the tooling on
-(the annotations, Patina strict mode, the verifier) and says which level to expect; the attribute is what the
-verifier reads, so the assembly carries its promise. If they disagree, the build fails with KS000. Set
-`<KeenSharpVerify>false</KeenSharpVerify>` to skip the verifier.
+In a project, set `<KeenSharpCheckAllocations>true</KeenSharpCheckAllocations>`: the analyzer runs after compilation
+through `KeenSharp.Build.targets`, and its findings are build warnings at source locations. It is off by default.
 
 From the command line:
 
 ```shell
-keensharp-verify bin/Release/net10.0/MyLib.dll --ref <reference dir or file> [--level PooledGC|NoGC] [--all]
+keensharp-allocations bin/Release/net10.0/MyLib.dll --ref <reference dir or file> [--refs-file <list>] [--all] [--quiet]
 ```
 
-The summary line names the level each assembly was checked at:
+`--all` checks every method, marked or not, to see how far code is from allocation-free. The summary line:
 
 ```text
-keensharp-verify: MyLib.dll [PooledGC]: 120 methods checked, 0 error(s), 0 warning(s), 2 [AllowGC] site(s).
+keensharp-allocations: MyLib.dll: 120 [AllocationFree] methods checked, 0 warning(s), 4 allocator or pool call(s).
 ```

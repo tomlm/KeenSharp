@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <IsTestProject>true</IsTestProject>
+    <!-- Off by default: these are slow and heavy. 'dotnet test -p:KeenSharpSlowTests=true' runs them. -->
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' == 'true'">true</IsTestProject>
+    <IsTestProject Condition="'$(KeenSharpSlowTests)' != 'true'">false</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,6 +18,7 @@
     <ProjectReference Include="..\..\spike\CellBuffer.NoGC\CellBuffer.NoGC.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.Pooled\CellBuffer.Pooled.csproj" />
     <ProjectReference Include="..\..\spike\CellBuffer.NativePooled\CellBuffer.NativePooled.csproj" />
+    <ProjectReference Include="..\..\spike\CellBuffer.Keen\CellBuffer.Keen.csproj" />
     <ProjectReference Include="..\..\src\KeenSharp.Testing\KeenSharp.Testing.csproj" />
   </ItemGroup>
 

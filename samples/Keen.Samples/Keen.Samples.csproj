@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Small programs, each written twice: in Keen# (Keen/*.ks, lowered by the build) and in idiomatic C# (CSharp/*.cs,
+    the way it is written without analyzers). Pattern #1 (drop), pattern #5 (take), pattern #6 (consuming builder), and
+    the Router/Frame example from design.md, and pooled objects (InstancePool<T>.Shared). Program (Keen/Program.ks) runs both; the output is the same. Pattern #2
+    (use after move) is an error by design, so it lives in KeenSharp.Compiler.Tests. Strict Patina checks the lowered
+    Keen# code; CSharp/.editorconfig turns it off for the C# side.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Keen.Samples</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Debug guards: disposing a pool with leases still out throws, so a missed drop fails the run. -->
+    <RuntimeHostConfigurationOption Include="KeenSharp.DebugGuards" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\KeenSharp.Core\KeenSharp.Core.csproj" />
+  </ItemGroup>
+
+</Project>
