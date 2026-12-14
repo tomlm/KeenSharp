@@ -595,7 +595,8 @@ No lowered file needs a pragma; the solution builds with 0 warnings under strict
 - **Lifetimes.** Nothing checks that a value from an arena doesn't outlive it (design.md's lifetime rules): returning a
   node from the block that owns its arena, or storing it somewhere longer-lived, compiles. With `Arena` the object is
   then reused by the next allocation (a stale reference sees someone else's fields); with `NativeArena` it is a dangling
-  pointer into freed or reused native memory. This is the largest gap before arena classes are safe.
+  pointer into freed or reused native memory. This is the largest gap before arena classes are safe. (Closed by
+  [Arena regions](#arena-regions-after-phase-3): PAT032 and the debug generation check.)
 - **Arena classes** can't have a base class (other than `object`) or derived classes, be abstract, have a primary
   constructor, a get-only or `init` auto-property, a field-like event or a `Dispose`, or own anything that needs a drop.
   Each of these makes the class an ordinary owned class (heap-allocated in an arena scope; KEEN010 for `new(arena)`).
@@ -615,3 +616,101 @@ No lowered file needs a pragma; the solution builds with 0 warnings under strict
   The managed output is within noise of `PooledGC`.
 - Owned arrays still don't convert to `T[]` or spans, so `Task.WaitAll(tasks)` on an `OwnedArray<Task>` doesn't bind
   (write `tasks.AsSpan()`).
+
+## Arena regions (after phase 3)
+
+Dec 14, 2026. Phase 3 left arena objects unchecked: a node could outlive its arena. This pass closes that gap with
+design.md's "Arena objects and their regions": arena objects can be shared freely, but they can't leave their arena.
+The rule is Patina's (1.4.0, PAT032-PAT034), checked on the lowered C#; Keen# writes the attributes it needs. Code:
+`src/KeenSharp.Compiler/Regions.cs` (parameter inference), the attribute emission in `Lowerer.cs`, `Lowerer.Phase3.cs`
+and `Lowerer.Native.cs`, `src/KeenSharp.Core/ArenaGeneration.cs` and the generation hooks in `Arena`, `NativeArena` and
+`Allocator`; tests in `tests/KeenSharp.Compiler.Tests` (`RegionTests`, `ArenaCheckTests`), `tests/KeenSharp.Core.Tests`
+and `tests/KeenSharp.Native.Tests` (`ArenaGenerationTests`).
+
+### What Patina checks, and what Keen# writes
+
+| Fact | Patina 1.4 | Keen# writes it on |
+| --- | --- | --- |
+| Values of this type live in an arena's region | `[ArenaObject]` | every arena class (managed) and native class (the struct; its `C*` handles are the values) |
+| The result lives in the region of the receiver or a named argument | `[return: RegionOf]`, `[return: RegionOf(nameof(x))]` | `Arena.NewObject<T>()` and `IObjectAllocator.NewObject<T>()` (receiver), `Allocator.New<T, TAlloc>(ref allocator)`, every `__KeenNew` and every `uses allocator` method that returns a value (`"__keenAlloc"`) |
+| The parameter only borrows its argument | `[Borrowed]` (now checked for arena objects), manifest `borrowed=` | inferred, per `.ks` method and constructor |
+| The parameter may be kept in the receiver, or in an object from another argument's region | `[StoredIn]`, `[StoredIn(nameof(x))]` | inferred; `__KeenNew` turns a constructor's `[StoredIn]` into `[StoredIn("__keenAlloc")]` |
+
+Patina gives every arena-object value a region: the block that owns its arena (an owned arena local's block, or the
+`try` block whose `finally` resets it, which is what hoisting produces), the instance's lifetime for a class-scoped
+arena, or the caller's region for a parameter. Regions nest as their blocks do, and every caller region contains every
+block region. PAT032 reports a value stored in a static, a heap object or an object from an outer region, returned past
+its region, passed to a parameter that isn't `[Borrowed]` (or `[StoredIn]` a holder it outlives), or captured by a lambda
+that may run later (`Task.Run`, `StartNew`, a thread, an event, a field, an unannotated delegate parameter). PAT033
+reports a caller-region value used after an `await` in an async method. The built-in manifest marks
+`Parallel.For`/`ForEach`/`Invoke`, `List<T>.ForEach` and `Array.ForEach` delegate parameters `borrowed`. Messages name
+the arena by its `.ks` line: "'child' belongs to the arena declared on line 26 and can't be passed to 'node' of
+'TreeNode.SetLeft', which keeps it in an object from the arena declared on line 23, which may outlive it".
+
+**Inference** (`RegionInference`): a parameter of an arena class (or a delegate type) is `[Borrowed]` when every use of
+it, and of locals assigned from it, is a member access, a call on it, a comparison, a return, or an argument to a
+parameter that borrows (a `.ks` parameter inferred so, a declared `[Borrowed]`, or the BCL list above); a lambda using it
+must itself go to such a parameter. Stored only in a field of `this` (or passed to a `[StoredIn]` parameter on `this`),
+it is `[StoredIn]`; stored only in another parameter's object, `[StoredIn(nameof(other))]`; kept by `new C(p)` served by
+the caller's allocator, `[StoredIn("__keenAlloc")]`. Anything else escapes and gets no attribute, so passing an arena
+object to it is PAT032 at the call. Calls between `.ks` methods are solved to a fixed point from "borrowed". Patina
+checks the result, so an inference bug shows up as a Patina error, not a silent hole.
+
+### Decisions
+
+- **Arena objects are shared, not owned** (decision 1). KEEN010 already guarantees an arena class has no real drop, so
+  aliasing can't double-free or leak. `var b = a;`, the same child under two parents, and `move` all compile; a use
+  after `move` isn't reported for them (`RegionTests.Arena_Objects_Are_Shared_Freely...`). Their one rule is the region.
+- **The rule lives in Patina.** Everything it needs is in the lowered C# once the attributes are there: owned arena
+  locals and their `try`/`finally`, hidden allocator parameters, calls, lambdas and awaits. So Keen# adds no KEEN rule
+  in this pass; its job is the inference and the attributes, which C# callers of a Keen# library see too.
+- **A class-scoped arena's objects can't be returned** (design.md's lifetime table): `Factory.Make()` returning a
+  node from the factory's own arena is PAT032. The phase 3 test that did so now returns the node's value.
+- **`new(heap)`** is design.md's override, now implemented minimally: `new(heap) C(args)` and `new(heap) T[n]` allocate
+  from the GC heap whatever allocator is in scope. It is what the PAT032 messages suggest for copying out of an arena.
+  `heap` is contextual inside `new(...)`. A native class can't come from the heap (KEEN010).
+- **Quick fixes.** Patina's code fix for PAT032 marks the parameter `[Borrowed]` when it is declared in source. The
+  other fixes are in the message: give a task its own arena (`Task.Run(() => { using new Arena(); ... })`), or copy to
+  the heap with `new(heap)`. They aren't mechanical, and Keen# has no IDE code fixes yet (milestone 5).
+
+### The debug generation check
+
+Patina's rule is static; under it is a run-time net for what it can't see. Every `Reset()` and `Dispose()` of an
+`Arena` or `NativeArena` starts a new generation (`ArenaGeneration`, a slot in a process-wide table that an arena takes
+only when a check first asks). With `KeenSharpArenaChecks` on, which is the default in the Debug configuration:
+
+| | Managed arena class | Native class |
+| --- | --- | --- |
+| Where the generation is kept | a field, `ArenaGeneration __keenGeneration`, set by `__KeenNew` (`NewObject<C>().__KeenStamp(alloc.Generation)`) | a header word before the struct: `Allocator.NewWithGeneration<C, TAlloc>` |
+| The check | every member access through a reference (not `this`): `left.ItemCheck()` → `C.__KeenLive(left).ItemCheck()` | `left->ItemCheck()` → `C.__KeenLive(left)->ItemCheck()` |
+| On a stale reference | `StaleArenaObjectException`: "This TreeNode came from an arena that has been reset or disposed since: it was allocated in generation 3, and the arena is at generation 4. ..." | the same |
+
+Release (and Debug with `<KeenSharpArenaChecks>false</KeenSharpArenaChecks>`) lowers exactly as before: no field, no
+header, no check. Verified on the lowered binarytrees and in the compiled Release assemblies, which contain none of
+`__keenGeneration`, `__KeenLive`, `__KeenStamp` or `NewWithGeneration` (Debug's contain them), and by
+`ArenaCheckTests.Without_The_Option_There_Is_No_Field_Header_Or_Check`. The check catches a stale access until the
+memory is handed out again: an arena reuses its objects and blocks after a reset, and a reused object carries the new
+generation. The CLI option is `keensharp compile --arena-checks`.
+
+### binarytrees
+
+`binarytrees.ks` is unchanged and compiles clean: `TreeNode`'s constructor parameters are `[StoredIn]`,
+`BottomUpTree` is `[return: RegionOf("__keenAlloc")]`, and the workers stay under `Parallel.For`. Parallel.For's lambdas
+were never reported (PAT021 is for delegates handed to something that runs them later, and `Parallel.For` isn't one);
+with the manifest entries they may now capture arena objects too. `Task.Run` plus `Task.WaitAll` is still PAT021 for
+the owned `checks` array, and would be PAT032 for an arena object: Patina doesn't yet treat waiting for the tasks in
+the same block as the end of their lambdas' borrows. That is a planned Patina addition (structured concurrency).
+Release timings are unchanged within noise ([the binary-trees README](../benchmarks/BinaryTrees/README.md#results-depth-21)).
+
+### Not handled yet
+
+- **Use after an explicit `Reset()`** of a named arena in the same block (`scratch.Reset(); node.Sum();`): the region is
+  lexical, so Patina doesn't see it (design.md wants it reported). The debug check catches it
+  (`ArenaCheckTests.A_Managed_Arena_Object_Used_After_A_Reset_Throws`).
+- **An arena object stored into another parameter's object from inside an arena class** (`child.parent = this`) is
+  PAT032: two caller regions are unrelated unless `[StoredIn]` says so, and inference only infers it for a parameter
+  stored into another, not for `this`.
+- **Delegate invocation** (`f(node)` on a delegate parameter) is treated as a borrow; a lambda's parameters are checked
+  as borrows inside it, but a method group from elsewhere isn't.
+- **Structured concurrency** (tasks started and waited for in one block) and a `Send`/`Sync`-style thread check.
+- Conditional access (`node?.M()`) is not checked by the debug check.
