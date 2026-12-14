@@ -23,7 +23,8 @@ The first milestone adds no new syntax. It proves the zero-GC claim with plain C
 ```text
 src/
   KeenSharp.Annotations/      [assembly: NoGC] and [AllowGC] (netstandard2.0)
-  KeenSharp.Core/             Keen#'s core library: native Pool<T>/Lease<T> and Arena (itself NoGC)
+  KeenSharp.Core/             Keen#'s core library (itself NoGC): IAllocator, NativeHeap, Arena, Pool<T>/Lease<T>,
+                              and NativeMemoryManager<T> for Memory<T>-based APIs
   KeenSharp.Verifier/         the IL verifier (Mono.Cecil): rules KS001-KS005
   KeenSharp.Verifier.Cli/     keensharp-verify, MSBuild-format output
   KeenSharp.Build/            KeenSharp.Build.targets: PatinaStrict + run the verifier after compile
@@ -39,6 +40,8 @@ tests/
   CellBuffer.Tests/           shared behavior tests, a differential fuzzer, zero-allocation tests
 benchmarks/
   CellBuffer.Benchmarks/      BenchmarkDotNet: baseline vs NoGC vs Pooled at 240x67
+  CellBuffer.Footprint/       one implementation per process through a mixed workload, JIT or NativeAOT: CSV of
+                              throughput, GC counts and process memory (run-footprint.ps1 tabulates repeated runs)
 ```
 
 ## Building
@@ -47,6 +50,7 @@ benchmarks/
 dotnet build KeenSharp.slnx      # CellBuffer.NoGC builds under strict Patina and the verifier
 dotnet test KeenSharp.slnx
 dotnet run -c Release --project benchmarks/CellBuffer.Benchmarks -- --filter "*"
+pwsh benchmarks/CellBuffer.Footprint/run-footprint.ps1 -Runs 5 -Seconds 10
 ```
 
 A project in this repo opts in with `<KeenSharpNoGC>true</KeenSharpNoGC>`, which references the annotations

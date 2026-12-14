@@ -48,6 +48,15 @@ lifetime rules.
    - An `IAllocator` interface over the heap, `Pool<T>` and `Arena`, so `new(x) T()` has one lowering target.
    - A `MemoryManager<T>` over native buffers, so they reach `Memory<T>`-based APIs (`Stream.ReadAsync` and so on).
    - mimalloc as an optional heap backend, behind the same interface.
+   - **Status (Dec 13, 2026):** `IAllocator` (`Allocate(size, alignment)` zeroed, `Free`, `FreesIndividually`) is in
+     `KeenSharp.Core`, with `NativeHeap` (stateless, over `NativeMemory.AlignedAlloc`), `Arena` (any power-of-two
+     alignment; `Free` is a no-op) and `Pool<T>` (a block is a whole slot; `Free` finds the slot from the address)
+     implementing it. `Allocator.New<T, TAlloc>(ref alloc)` / `Allocator.Drop` is the lowering target for
+     `new(x) T()`, zero-GC through constrained generics. `NativeMemoryManager<T>` bridges native blocks and leases
+     to `Memory<T>`: created once (`[AllowGC]` on `Create`), re-pointed with `Retarget` without allocating.
+     mimalloc is deferred: it needs a native binary.
+   - **Footprint harness:** `benchmarks/CellBuffer.Footprint` runs the three CellBuffer variants through a mixed
+     workload under the JIT and as NativeAOT (`run-footprint.ps1`). Numbers not recorded yet; run on a quiet machine.
 
 ### Friction list (draft)
 
